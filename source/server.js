@@ -2778,12 +2778,16 @@ async function usageGuard(env, fresh) {
   let cf = null; try { cf = JSON.parse(g.cf_usage || 'null'); } catch (e) {}
   if (cf && cf.month !== m) cf = null;
   const used = { req: Math.max(est.req, cf ? cf.req : 0), wr: Math.max(est.wr, cf ? cf.wr : 0), rd: Math.max(est.rd, cf ? cf.rd : 0), cpu: cf ? cf.cpu : null };
-  const metrics = {}; let level = 0;
+  const metrics = {}; let level = 0; let ua = null; try { ua = JSON.parse(g.usage_avg || 'null'); } catch (e) {}
   for (const k of ['req', 'cpu', 'wr', 'rd']) {
     if (used[k] === null) { metrics[k] = { used: null, included: INCLUDED[k] }; continue; }
-    const proj = used[k] / frac, pctUsed = used[k] / INCLUDED[k], pctProj = proj / INCLUDED[k];
+    // Okuma/yazma: ay ortalaması yerine son 60 çalışmanın gerçek hızıyla (×1,5 pay, kullanıcı istekleri için) tahmin — eski yoğun günler freni boşuna sıkmasın
+    let proj = used[k] / frac, recent = false;
+    if ((k === 'rd' || k === 'wr') && ua && ua.n >= 20 && Date.now() - Date.parse(ua.at || 0) < 15 * 60000) { const per = k === 'rd' ? ua.r : ua.w, left = (1 - frac) * dim * 1440; const pr = used[k] + per * left * 1.5; if (pr < proj) { proj = pr; recent = true; } }
+    const pctUsed = used[k] / INCLUDED[k], pctProj = proj / INCLUDED[k];
     metrics[k] = { used: used[k], proj: Math.round(proj), included: INCLUDED[k], pctUsed, pctProj };
-    const lv = pctUsed >= 0.95 ? 3 : pctProj >= 0.85 ? 2 : pctProj >= 0.6 ? 1 : 0; if (lv > level) level = lv;
+    // gerçek hızla tahmin: kota dolmayacaksa fren yok; dolacaksa kademeli; %95 kullanılınca yine en sıkı fren
+    const lv = pctUsed >= 0.95 ? 3 : recent ? (pctProj >= 1 ? 2 : pctProj >= 0.95 ? 1 : 0) : pctProj >= 0.85 ? 2 : pctProj >= 0.6 ? 1 : 0; if (lv > level) level = lv;
   }
   const v = { month: m, level, metrics, cf: cf ? { at: cf.at } : null, cfErr: g.cf_usage_err || '', hasToken: !!(env.CF_API_TOKEN && env.CF_ACCOUNT_ID) };
   GUARD_CACHE = { t: Date.now(), v }; return v;
