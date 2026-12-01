@@ -589,6 +589,8 @@ function bkDelivered(o) { const out = []; const walk = (x, d) => { if (!x || typ
 // (ör. 21.10 çarşambaya kadar → 29.10; 22.10'dan sonra → 5.11). Ödeme günü resmi tatile denk gelirse önceki iş günü (29 Ekim → 28 Ekim)
 const TR_HOLI = new Set(['01-01', '04-23', '05-01', '05-19', '07-15', '08-30', '10-29', '2026-03-20', '2026-05-27', '2026-05-28', '2026-05-29', '2027-03-09', '2027-03-10', '2027-05-16', '2027-05-17', '2027-05-18', '2027-05-19']);
 // Sürat kapıda ödeme aktarımı (Ferhat, 01.12.2026): nakit → teslimden sonraki ilk perşembe; kredi kartı → ondan bir sonraki perşembe. Tatilse önceki iş günü.
+// Bizim ödediğimiz (kapıda ödemesiz) gönderilerin ücreti: gönderiden sonraki ilk salı Sürat alacağımızdan mahsup eder (Ferhat, 01.12.2026)
+function srFeeDay(d) { if (!d) return null; let t = Date.parse(String(d).slice(0, 10) + 'T12:00:00Z'); if (!t) return null; t += (((2 - new Date(t).getUTCDay() + 7) % 7) || 7) * 86400000; return new Date(t).toISOString().slice(0, 10); }
 function srPayDay(d, card) { if (!d) return null; let t = Date.parse(d + 'T12:00:00Z'); if (!t) return null; const D = 86400000;
   t += (((4 - new Date(t).getUTCDay() + 7) % 7) || 7) * D; if (card) t += 7 * D;
   while (trOff(t)) t -= D; return new Date(t).toISOString().slice(0, 10); }
@@ -4835,7 +4837,10 @@ ${catalog}` });
     const today = trToday(), sch = new Map(); let noDl = 0, noDlAmt = 0;
     for (const x of cr) { const dl = dlvDay(x.teslim), amt = r2(x.collected && x.coll_amt ? x.coll_amt : x.cod || 0); if (!dl) { if (x.collected) { noDl++; noDlAmt = r2(noDlAmt + amt); } continue; }
       const pd = srPayDay(dl, x.card === 1), g = sch.get(pd) || { day: pd, amount: 0, n: 0 }; g.amount = r2(g.amount + amt); g.n++; sch.set(pd, g); }
-    const inMv = mv.filter(x => x.kind === 'in'), schedule = [...sch.values()].sort((a, b) => a.day < b.day ? -1 : 1).map(g => { const got = r2(inMv.filter(x => Math.abs(Date.parse(x.day) - Date.parse(g.day)) <= 2 * 86400000).reduce((a, x) => a + (x.amount || 0), 0)); return { ...g, got, st: g.day > today ? 'future' : got >= g.amount - 1 ? 'paid' : 'late' }; });
+    // Kapıda ödemesiz gönderilerin ücreti salı mahsup edilir → o salıdan sonraki perşembe yatacak tutardan düşer
+    const { results: fr } = await env.DB.prepare(`SELECT day, fee FROM sr_rows WHERE COALESCE(cod,0)=0 AND COALESCE(cancelled,0)=0 AND fee > 0`).all();
+    for (const x of fr) { const tu = srFeeDay(x.day); if (!tu) continue; const pd = srPayDay(tu), g = sch.get(pd) || { day: pd, amount: 0, n: 0 }; g.fee = r2((g.fee || 0) + (x.fee || 0)); g.nf = (g.nf || 0) + 1; g.tue = tu; sch.set(pd, g); }
+    const inMv = mv.filter(x => x.kind === 'in'), schedule = [...sch.values()].sort((a, b) => a.day < b.day ? -1 : 1).map(g => { const net = r2(g.amount - (g.fee || 0)), got = r2(inMv.filter(x => Math.abs(Date.parse(x.day) - Date.parse(g.day)) <= 2 * 86400000).reduce((a, x) => a + (x.amount || 0), 0)); return { ...g, fee: g.fee || 0, net, got, st: g.day > today ? 'future' : got >= net - 1 ? 'paid' : 'late' }; });
     const sumK = (k) => r2(mv.filter(x => x.kind === k).reduce((a, x) => a + (x.amount || 0), 0));
     const fee = r2(t.fee || 0), coll = r2(t.coll || 0), inn = sumK('in'), out = sumK('out'), adj = sumK('adj');
     const bal = r2(coll - fee - inn + out + adj); // + : Sürat bize borçlu, − : biz Sürat'a borçluyuz
