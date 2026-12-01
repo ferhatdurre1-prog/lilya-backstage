@@ -1256,20 +1256,25 @@ const srSizeChips = () => '';
 const lhNum = (c) => { const m = /(?:LH|L[İI]LYAHOME)\D*(\d+)/i.exec(String(c || '')) || /(\d+)/.exec(String(c || '')); return m ? Number(m[1]) : Infinity; };
 const lhCmp = (a, b) => lhNum(a.code) - lhNum(b.code) || String(a.code || '').localeCompare(String(b.code || ''), 'tr');
 const kbUnit = (sh) => { const q = (sh.lines || []).reduce((t, l) => t + (Number(l.qty) || 0), 0); return q ? Math.round((Number((sh.addr || {}).cod) || 0) / q * 100) / 100 : 0; }; // Kristal Bardak: birim fiyat = tutar ÷ adet
+// Set ürünün satırının hemen altına içindeki ürünler (↳) eklenir; adet = sipariş adedi × paket çarpanı × setteki adet
+function lblSetLines(lines){ const byCode = new Map(); for (const x of S.products.values()) if (x.code) byCode.set(String(x.code), x);
+  const out = []; for (const l of lines) { out.push(l); const p = l.code && byCode.get(String(l.code)); if (!p || !p.set || !p.set.length) continue;
+    for (const [k, n] of p.set) { const c = S.products.get(k); if (!c) continue; out.push({ name: '↳ ' + (c.name || c.sku || ''), code: c.code, qty: (Number(l.qty) || 1) * (Number(l.factor) || 1) * (Number(n) || 1), unit: null, image: c.image, sub: true }); } }
+  return out; }
 async function suratPrint(list){
   const w = 100, h = 150, per = 6; // Sürat etiketi 100×150: 1. sayfada en çok 4, sonrakilerde 6 ürün
   await run(async () => {
     await loadScript('https://cdnjs.cloudflare.com/ajax/libs/jsbarcode/3.11.6/JsBarcode.all.min.js');
     if (!LABEL_LOGO.complete) await new Promise(r => { LABEL_LOGO.onload = r; LABEL_LOGO.onerror = r; setTimeout(r, 2000); });
     if (!KB_LOGO.complete) await new Promise(r => { KB_LOGO.onload = r; KB_LOGO.onerror = r; setTimeout(r, 2000); });
-    const urls = [...new Set(list.flatMap(sh => (sh.lines || []).map(l => l.image)).filter(u => u && !LBL_IMGS.has(u)))];
+    const urls = [...new Set(list.flatMap(sh => lblSetLines(sh.lines || []).map(l => l.image)).filter(u => u && !LBL_IMGS.has(u)))];
     await Promise.all(urls.map(u => new Promise(r => { const im = new Image(); im.onload = () => { LBL_IMGS.set(u, im); r(); }; im.onerror = () => r(); im.src = '/api/img?u=' + encodeURIComponent(u); setTimeout(r, 8000); })));
     const doc = new MiniPdf(w, h), mk = () => ({cv: null, c: doc.addPage()});
     for (const sh of list) { const a = sh.addr || {}, tel = /^5\d{9}$/.test(a.tel || '') ? `0${a.tel.slice(0,3)} ${a.tel.slice(3,6)} ${a.tel.slice(6,8)} ${a.tel.slice(8)}` : '';
       const p = { orderNo: sh.order_no, date: sh.at, tracking: sh.tracking || sh.ref, codeLabel: sh.tracking ? 'Sürat takip no: ' : 'Sürat barkodu: ', per, first: 4, noEmpty: true,
         to: { name: a.name || '', addr: [a.adres, a.zip].filter(Boolean).join(' · '), city: `${a.ilce || ''} / ${a.il || ''}`.toLocaleUpperCase('tr-TR'), phone: tel },
         cod: a.codTip ? codTxt(a.codTip, a.cod).toLocaleUpperCase('tr-TR') : '',
-        kb: !!a.kb, lines: (sh.lines || []).map(l => ({ name: l.name, code: l.code, factor: l.factor, qty: l.qty, unit: a.kb && !(Number(l.unit) > 0) ? kbUnit(sh) : l.unit, image: l.image })).sort(lhCmp), /* LH koduna göre küçükten büyüğe */
+        kb: !!a.kb, lines: lblSetLines((sh.lines || []).map(l => ({ name: l.name, code: l.code, factor: l.factor, qty: l.qty, unit: a.kb && !(Number(l.unit) > 0) ? kbUnit(sh) : l.unit, image: l.image })).sort(lhCmp)), /* LH koduna göre küçükten büyüğe; set ise altına içindekiler */
         total: a.kb && Number(a.cod) > 0 ? Number(a.cod) : (sh.lines || []).reduce((t, l) => t + (Number(l.unit) || 0) * (Number(l.qty) || 0), 0) };
       for (let i = 0; i < Math.max(1, sh.adet || 1); i++) drawLabelPages(p, w, h, '', mk); } // her koliye bir etiket
     await deliverPdf(doc.output(), `surat-etiket-${list.length === 1 ? list[0].ref : list.length + '-gonderi'}-${todayTR()}.pdf`, list.reduce((t, x) => t + Math.max(1, x.adet || 1), 0));
@@ -3564,7 +3569,7 @@ function drawLabelPages(p, W, H, sid, mk){
     if (code) { font(c, cs, true); c.fillText(code, nx, ty); }
     font(c, sz, false); lines.forEach((t, k) => c.fillText(t, nx, ty + ch + k * lh));
     const qs = Math.min(5, Math.max(3, h / D / u * 0.32)); font(c, qs, true); const q = String(it.l.qty); c.fillText(q, xQty - c.measureText(q).width / 2, y + (h - mm(qs)) / 2);
-    const ps = Math.min(3.6, qs * 0.75); font(c, ps, false); const a = tl2(it.l.unit || it.l.amount); c.fillText(a, PW - m - pad - c.measureText(a).width, y + (h - mm(ps)) / 2);
+    const ps = Math.min(3.6, qs * 0.75); font(c, ps, false); if (!it.l.sub) { const a = tl2(it.l.unit || it.l.amount); c.fillText(a, PW - m - pad - c.measureText(a).width, y + (h - mm(ps)) / 2); } /* set içeriği satırında fiyat yazılmaz */
   };
   const boxes = (c, y0, list, N) => { const bottom = PH - m - footH - mm(1), bh = (bottom - y0 - gap * (N - 1)) / N; for (let k = 0; k < (p.noEmpty ? Math.max(1, list.length) : N); k++) box(c, list[k], m, y0 + k * (bh + gap), cw, bh); }; /* Sürat etiketinde boş kutu çizilmez */
   const pages = chunks.map((list, i) => {
