@@ -4511,14 +4511,22 @@ ${catalog}` });
     } catch (e) { return bad(shAddrErr(e)); }
   }
   if (path === '/api/shaddr/transit') { // Sürat yolda / teslim edildi: takip no'su olan Sürat gönderileri (son 30 gün); durum Sürat raporundan
+    const trQ = String(body.q || '').replace(/[#\s]+/g, ' ').trim().length >= 2 ? String(body.q).trim().slice(0, 60) : ''; // doluysa: sipariş no / LH-KB kodu / takip no / alıcı adıyla TÜM kayıtlarda arama
     const { results } = await env.DB.prepare(`SELECT s.gid, s.ref, s.acct, s.order_no, s.addr, s.tracking, s.at, s.fulfilled_at, s.live_durum, s.live_yer, s.live_at, s.live_teslim, s.live_und, c.durum cdurum, c.teslim, c.undelivered, c.cod_amount, r.durum rdurum, r.cod rcod, r.collected, r.iade
       FROM sr_ship s LEFT JOIN sr_cost c ON c.no = replace(replace(s.order_no,'#',''),'KB','') LEFT JOIN sr_rows r ON r.takip = s.tracking AND COALESCE(r.cancelled,0) = 0
-      WHERE COALESCE(s.tracking,'') <> '' AND s.at > ?1 AND s.at = (SELECT MAX(at) FROM sr_ship t WHERE t.gid = s.gid) ORDER BY s.at DESC LIMIT 500`).bind(iso(Date.now() - 30 * 86400000)).all();
+      WHERE COALESCE(s.tracking,'') <> '' AND s.at > ?1 AND s.at = (SELECT MAX(at) FROM sr_ship t WHERE t.gid = s.gid) ORDER BY s.at DESC LIMIT ${trQ ? 6000 : 500}`).bind(trQ ? '' : iso(Date.now() - 30 * 86400000)).all(); // arama: tarih sınırı yok, tüm kayıtlar
     const now = Date.now(), items = results.map(x => { let a = {}; try { a = JSON.parse(x.addr || '{}'); } catch (e) {} const dl = dlvDay(x.teslim) || x.live_teslim || null, since = Date.parse(x.fulfilled_at || x.at) || now;
       const und = x.live_at ? !!x.live_und : (!!x.undelivered || /^(EVET|E|1)$/i.test(String(x.iade || ''))), /* Sürat'tan canlı durum geldiyse eski rapor işaretleri yok sayılır */ durum = String(x.live_durum || x.rdurum || x.cdurum || '').trim();
       return { gid: x.gid, orderNo: x.order_no, name: a.name || '', il: a.il || '', ilce: a.ilce || '', tracking: x.tracking, ref: x.ref, durum, yer: x.live_yer || '', liveAt: x.live_at || null, deliv: dl, und, days: Math.floor((now - since) / 86400000), cod: Number(x.rcod || x.cod_amount || 0) || 0, collected: !!x.collected, at: x.fulfilled_at || x.at }; });
     /* iade paketleri Yolda / Teslim edildi'de görünmez: İade sekmelerinde */
     const retNo = new Set((await env.DB.prepare('SELECT no FROM sr_ret WHERE no IS NOT NULL').all()).results.map(x => String(x.no))), isRet = (x) => x.und || retNo.has(String(x.orderNo || '').replace(/\D/g, ''));
+    if (trQ) { const U = trQ.toLocaleUpperCase('tr').replace(/[#\s]/g, ''), d = /^(LH|KB)?\d+[A-Z]?$/.test(U) ? U.replace(/\D/g, '') : '', low = trQ.toLocaleLowerCase('tr');
+      const hit = (x) => { const on = String(x.orderNo || '').toUpperCase().replace('#', ''), ref = String(x.ref || '').toUpperCase(), tk = String(x.tracking || '');
+        if (ref && ref.includes(U)) return true; if (on.includes(U)) return true;
+        if (d && (on.replace(/\D/g, '') === d || (d.length >= 3 && !/^(LH|KB)/.test(U) && on.replace(/\D/g, '').includes(d)) || (d.length >= 5 && tk.includes(d)))) return true;
+        return !d && low.length >= 2 && String(x.name || '').toLocaleLowerCase('tr').includes(low); };
+      const L = items.filter(hit).slice(0, 200).map(x => ({ ...x, und: x.und || isRet(x) })); // aramada iadeler de görünür (Yolda sekmesinde kırmızı)
+      return json({ ok: true, q: trQ, transit: L.filter(x => !x.deliv || x.und), delivered: L.filter(x => x.deliv && !x.und) }); }
     return json({ ok: true, transit: items.filter(x => !x.deliv && !isRet(x)), delivered: items.filter(x => x.deliv && !isRet(x)) });
   }
   if (path === '/api/shaddr/addrok') { // "Adres doğru, bekleyene al": sarı adres uyarısı bu sipariş için yok sayılır
