@@ -588,10 +588,10 @@ function bkDelivered(o) { const out = []; const walk = (x, d) => { if (!x || typ
 // Sürat kapıda tahsilatı: perşembe–çarşamba haftası; çarşambaya kadar (dahil) teslim edilenler 8 gün sonraki perşembe yatar
 // (ör. 21.10 çarşambaya kadar → 29.10; 22.10'dan sonra → 5.11). Ödeme günü resmi tatile denk gelirse önceki iş günü (29 Ekim → 28 Ekim)
 const TR_HOLI = new Set(['01-01', '04-23', '05-01', '05-19', '07-15', '08-30', '10-29', '2026-03-20', '2026-05-27', '2026-05-28', '2026-05-29', '2027-03-09', '2027-03-10', '2027-05-16', '2027-05-17', '2027-05-18', '2027-05-19']);
-// Sürat kapıda ödeme aktarımı (Ferhat, 01.12.2026): nakit → teslimden sonraki ilk perşembe; kredi kartı → ondan bir sonraki perşembe. Tatilse önceki iş günü.
+// Sürat kapıda ödeme aktarımı (Ferhat, 01.12.2026): nakit → teslimden sonraki ilk perşembe; kredi kartı → ondan bir sonraki perşembe. Tatilse sonraki iş günü.
 function srPayDay(d, card) { if (!d) return null; let t = Date.parse(d + 'T12:00:00Z'); if (!t) return null; const D = 86400000;
   t += (((4 - new Date(t).getUTCDay() + 7) % 7) || 7) * D; if (card) t += 7 * D;
-  while (trOff(t)) t -= D; return new Date(t).toISOString().slice(0, 10); }
+  while (trOff(t)) t += D; /* tatilse SONRAKİ iş günü (29.10.2026 perşembe tatil → 30.10 cuma yattı) */ return new Date(t).toISOString().slice(0, 10); }
 function trOff(ms) { const x = new Date(ms), k = x.toISOString().slice(0, 10); return x.getUTCDay() === 0 || x.getUTCDay() === 6 || TR_HOLI.has(k) || TR_HOLI.has(k.slice(5)); }
 // PayTR: teslimden 7 gün geçtikten sonraki ilk iş günü (22.10 teslim → 30.10; 23.10 teslim → 31.10 cumartesi → 2.11)
 // PayTR (22.10.2026, PayTR'den alınan bilgi): sipariş tarihinden 10 takvim günü valör; para 11. gün yatar, o gün iş günü değilse sonraki ilk iş günü
