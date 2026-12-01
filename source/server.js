@@ -588,8 +588,9 @@ function bkDelivered(o) { const out = []; const walk = (x, d) => { if (!x || typ
 // Sürat kapıda tahsilatı: perşembe–çarşamba haftası; çarşambaya kadar (dahil) teslim edilenler 8 gün sonraki perşembe yatar
 // (ör. 21.10 çarşambaya kadar → 29.10; 22.10'dan sonra → 5.11). Ödeme günü resmi tatile denk gelirse önceki iş günü (29 Ekim → 28 Ekim)
 const TR_HOLI = new Set(['01-01', '04-23', '05-01', '05-19', '07-15', '08-30', '10-29', '2026-03-20', '2026-05-27', '2026-05-28', '2026-05-29', '2027-03-09', '2027-03-10', '2027-05-16', '2027-05-17', '2027-05-18', '2027-05-19']);
-function srPayDay(d) { if (!d) return null; let t = Date.parse(d + 'T12:00:00Z'); if (!t) return null; const D = 86400000;
-  const wed = t + ((3 - new Date(t).getUTCDay() + 7) % 7) * D; t = wed + 8 * D;
+// Sürat kapıda ödeme aktarımı (Ferhat, 01.12.2026): nakit → teslimden sonraki ilk perşembe; kredi kartı → ondan bir sonraki perşembe. Tatilse önceki iş günü.
+function srPayDay(d, card) { if (!d) return null; let t = Date.parse(d + 'T12:00:00Z'); if (!t) return null; const D = 86400000;
+  t += (((4 - new Date(t).getUTCDay() + 7) % 7) || 7) * D; if (card) t += 7 * D;
   while (trOff(t)) t -= D; return new Date(t).toISOString().slice(0, 10); }
 function trOff(ms) { const x = new Date(ms), k = x.toISOString().slice(0, 10); return x.getUTCDay() === 0 || x.getUTCDay() === 6 || TR_HOLI.has(k) || TR_HOLI.has(k.slice(5)); }
 // PayTR: teslimden 7 gün geçtikten sonraki ilk iş günü (22.10 teslim → 30.10; 23.10 teslim → 31.10 cumartesi → 2.11)
@@ -4829,11 +4830,11 @@ ${catalog}` });
     // Sürat cari: alacak = kapıda tahsil edilen; borç = kargo ücretleri; hareketler = Sürat'ın aktardığı (in) / bizim ödediğimiz (out) / düzeltme
     const t = await env.DB.prepare(`SELECT COUNT(*) n, SUM(fee) fee, SUM(CASE WHEN cod>0 THEN cod END) codAll, SUM(CASE WHEN cod>0 THEN 1 END) codN, SUM(CASE WHEN cod>0 AND collected=1 THEN COALESCE(NULLIF(coll_amt,0), cod) END) coll, SUM(CASE WHEN cod>0 AND collected=1 THEN 1 END) collN, SUM(CASE WHEN cod>0 AND collected=0 THEN cod END) pend, MIN(day) a, MAX(day) b FROM sr_rows WHERE COALESCE(cancelled,0)=0`).first();
     const mv = (await env.DB.prepare('SELECT * FROM sr_mov WHERE deleted=0 ORDER BY day DESC, id DESC LIMIT 200').all()).results;
-    // Ödeme takvimi: teslim edilen kapıda ödemeli gönderiler, teslim haftasının ertesi haftası perşembe
-    const { results: cr } = await env.DB.prepare(`SELECT s.takip, s.cod, s.coll_amt, s.collected, c.teslim FROM sr_rows s LEFT JOIN sr_cost c ON c.tracking = s.takip WHERE s.cod > 0 AND COALESCE(s.cancelled,0)=0`).all();
+    // Ödeme takvimi: teslim edilen kapıda ödemeli gönderiler; nakit ilk perşembe, kart bir sonraki perşembe
+    const { results: cr } = await env.DB.prepare(`SELECT s.takip, s.cod, s.coll_amt, s.collected, c.teslim, COALESCE(p.card, (SELECT CASE WHEN json_extract(x.addr,'$.codTip')=2 THEN 1 ELSE 0 END FROM sr_ship x WHERE x.tracking = s.takip LIMIT 1), 0) card FROM sr_rows s LEFT JOIN sr_cost c ON c.tracking = s.takip LEFT JOIN sh_pay p ON p.no = c.no WHERE s.cod > 0 AND COALESCE(s.cancelled,0)=0`).all();
     const today = trToday(), sch = new Map(); let noDl = 0, noDlAmt = 0;
     for (const x of cr) { const dl = dlvDay(x.teslim), amt = r2(x.collected && x.coll_amt ? x.coll_amt : x.cod || 0); if (!dl) { if (x.collected) { noDl++; noDlAmt = r2(noDlAmt + amt); } continue; }
-      const pd = srPayDay(dl), g = sch.get(pd) || { day: pd, amount: 0, n: 0 }; g.amount = r2(g.amount + amt); g.n++; sch.set(pd, g); }
+      const pd = srPayDay(dl, x.card === 1), g = sch.get(pd) || { day: pd, amount: 0, n: 0 }; g.amount = r2(g.amount + amt); g.n++; sch.set(pd, g); }
     const inMv = mv.filter(x => x.kind === 'in'), schedule = [...sch.values()].sort((a, b) => a.day < b.day ? -1 : 1).map(g => { const got = r2(inMv.filter(x => Math.abs(Date.parse(x.day) - Date.parse(g.day)) <= 2 * 86400000).reduce((a, x) => a + (x.amount || 0), 0)); return { ...g, got, st: g.day > today ? 'future' : got >= g.amount - 1 ? 'paid' : 'late' }; });
     const sumK = (k) => r2(mv.filter(x => x.kind === k).reduce((a, x) => a + (x.amount || 0), 0));
     const fee = r2(t.fee || 0), coll = r2(t.coll || 0), inn = sumK('in'), out = sumK('out'), adj = sumK('adj');
@@ -4861,7 +4862,7 @@ ${catalog}` });
       if (flag) { if (has) { eColl = sColl; eFee = sFee; } else { eColl = 0; eFee = r2(und ? base * 1.5 : base); } }
       if (short || accept) { eColl = sColl; eFee = sFee; }
       const eNet = r2(eColl - eFee);
-      const diff = has ? r2(sNet - eNet) : null, deliv = dlvDay(r.teslim), payDay = cod && !und && deliv ? srPayDay(deliv) : null, planned = dlvDay(r.planned), estPay = cod && !und && !deliv && planned ? srPayDay(planned) : null;
+      const diff = has ? r2(sNet - eNet) : null, deliv = dlvDay(r.teslim), payDay = cod && !und && deliv ? srPayDay(deliv, card) : null, planned = dlvDay(r.planned), estPay = cod && !und && !deliv && planned ? srPayDay(planned, card) : null;
       out.push({ id: r.id, orderNo: r.order_no, date: r.date, method: cod ? (card ? 'Kapıda kart' : 'Kapıda nakit') : 'Online', desi: srDesi, miss: 0, und, tracking: r.tracking || '', eColl, eFee, eNet, sColl, sFee, sNet, diff, collected: !!r.scoll, deliv, payDay, planned, estPay, durum: r.sdurum || '', flag, short, accept, expColl, owe, opaid: !!r.fpaid, opaidAt: r.fpaid_at || '', st: !has ? 'nodata' : Math.abs(diff) < 1 ? 'ok' : 'diff' });
     }
     // Sürat raporunda olup hiçbir Shopify siparişine bağlanmayan gönderiler (eski/hatalı kayıtlar, Trendyol'un Sürat gönderileri vb.)
