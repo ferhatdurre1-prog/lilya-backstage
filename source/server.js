@@ -24,6 +24,8 @@ const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS purchases(id INTEGER PRIMARY KEY AUTOINCREMENT, t TEXT, supplier_id INTEGER, supplier TEXT, doc_no TEXT, doc_date TEXT, items TEXT NOT NULL DEFAULT '[]', units INTEGER, total REAL, status TEXT NOT NULL DEFAULT 'active', reverted_at TEXT, note TEXT)`,
   `CREATE TABLE IF NOT EXISTS pt_payout(day TEXT PRIMARY KEY, sales REAL, ret REAL, net REAL, detailed INTEGER NOT NULL DEFAULT 0, at TEXT)`,
   `CREATE TABLE IF NOT EXISTS sr_rows(takip TEXT PRIMARY KEY, day TEXT, alici TEXT, fee REAL, cod REAL, collected INTEGER, coll_amt REAL, iade TEXT, durum TEXT, at TEXT)`,
+  `CREATE TABLE IF NOT EXISTS sr_ko(id TEXT PRIMARY KEY, web TEXT, evrak TEXT, evrak_day TEXT, teslim_day TEXT, tahsilat_day TEXT, urun REAL, tasima REAL, kom REAL, erken REAL, alacak REAL, borc REAL, gec REAL, pay_day TEXT, pay_note TEXT, at TEXT)`, // Sürat eKargo → KÖ Raporları → Detay (ödeme dökümü); müşteri adı/adresi saklanmaz
+  `CREATE INDEX IF NOT EXISTS sr_ko_web ON sr_ko(web)`,
   `CREATE TABLE IF NOT EXISTS sr_mov(id INTEGER PRIMARY KEY AUTOINCREMENT, day TEXT, kind TEXT, amount REAL, note TEXT, at TEXT, deleted INTEGER NOT NULL DEFAULT 0)`,
   `CREATE TABLE IF NOT EXISTS paytr_tx(k TEXT PRIMARY KEY, siparis_no TEXT, tip TEXT, tutar REAL, kesinti REAL, net REAL, oran REAL, tarih TEXT, odeme_tipi TEXT, at TEXT)`,
   `CREATE TABLE IF NOT EXISTS addr_ok(gid TEXT PRIMARY KEY, at TEXT)`,
@@ -2913,7 +2915,7 @@ const P_DEPO_NO = new Set(['/api/home', '/api/profit', '/api/reports', '/api/rep
 const P_READ = new Set(['/api/home', '/api/profit', '/api/orders/page', '/api/orders/get', '/api/orders/customer', '/api/orders/search', '/api/orders/prof', '/api/orders/profdet', '/api/reports', '/api/reports/products',
   '/api/pay/list', '/api/cari/list', '/api/cari/get', '/api/cari/merges', '/api/cari/imports', '/api/qna/list', '/api/shaddr/list', '/api/shaddr/transit', '/api/shaddr/shipped', '/api/srret/list',
   '/api/surat/status', '/api/shopify/status', '/api/products/listings', '/api/products/pending', '/api/products/merges', '/api/products/scan-index', '/api/products/lookup', '/api/pricing', '/api/audit',
-  '/api/tycari/recon', '/api/srcari/summary', '/api/srcari/recon', '/api/paytr/status', '/api/paytr/recon', '/api/bk/status', '/api/inspect/list', '/api/labels/pending', '/api/outlists/list',
+  '/api/tycari/recon', '/api/srcari/summary', '/api/srcari/ko', '/api/srcari/recon', '/api/paytr/status', '/api/paytr/recon', '/api/bk/status', '/api/inspect/list', '/api/labels/pending', '/api/outlists/list',
   '/api/purchase/list', '/api/purchase/get', '/api/buy/suppliers', '/api/desi/status', '/api/retcargo/analysis', '/api/undcargo/analysis', '/api/returns/reasons', '/api/shret/list']);
 function roleOk(role, path) {
   if (role === 'admin') return true;
@@ -4826,6 +4828,37 @@ ${catalog}` });
     const res = await srRetStock(env, r.takip, true, false); return res.err ? bad(res.err, 409) : json(res);
   }
   if (path === '/api/srret/stock') { const r = await srRetStock(env, String(body.takip || '').replace(/\D/g, ''), body.on !== false, false); return r.err ? bad(r.err, 409) : json(r); }
+  if (path === '/api/srcari/ko-upload') { // Sürat "Kapıda Ödeme Detay" raporu satırları (yalnız tarih + tutar + sipariş kodu)
+    const rows = (Array.isArray(body.rows) ? body.rows : []).slice(0, 500), num = (v) => { const n = Number(v); return Number.isFinite(n) ? r2(n) : 0; }, day = (v) => /^\d{4}-\d{2}-\d{2}$/.test(String(v || '')) ? String(v) : null, st = [], at = iso();
+    for (const x of rows) { const web = String(x.web || '').trim().toUpperCase().slice(0, 40), evrak = String(x.evrak || '').trim().slice(0, 40); if (!web && !evrak) continue;
+      const id = [evrak, web, day(x.evrak_day) || ''].join('|');
+      st.push(env.DB.prepare(`INSERT INTO sr_ko(id, web, evrak, evrak_day, teslim_day, tahsilat_day, urun, tasima, kom, erken, alacak, borc, gec, pay_day, pay_note, at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)
+        ON CONFLICT(id) DO UPDATE SET teslim_day=excluded.teslim_day, tahsilat_day=excluded.tahsilat_day, urun=excluded.urun, tasima=excluded.tasima, kom=excluded.kom, erken=excluded.erken, alacak=excluded.alacak, borc=excluded.borc, gec=excluded.gec, pay_day=excluded.pay_day, pay_note=excluded.pay_note, at=excluded.at`)
+        .bind(id, web, evrak, day(x.evrak_day), day(x.teslim_day), day(x.tahsilat_day), num(x.urun), num(x.tasima), num(x.kom), num(x.erken), num(x.alacak), num(x.borc), num(x.gec), day(x.pay_day), String(x.pay_note || '').slice(0, 200), at)); }
+    for (let i = 0; i < st.length; i += 50) await env.DB.batch(st.slice(i, i + 50));
+    return json({ ok: true, n: st.length });
+  }
+  if (path === '/api/srcari/ko') {
+    // Ödeme günü başına: kapıda tahsilat − kargo ücreti = net; bankaya yatan (±2 gün "Sürat bize para aktardı") ile fark = Sürat'ın kesintisi
+    const [pR, mR, uR, zR, cR] = await env.DB.batch([
+      env.DB.prepare(`SELECT COALESCE(pay_day,'') day, SUM(urun > 0) n, SUM(urun <= 0) nf, SUM(urun) urun, SUM(tasima) tasima, SUM(kom) kom, SUM(erken) erken, SUM(borc) borc, SUM(alacak) alacak, MIN(CASE WHEN urun > 0 THEN teslim_day END) t0, MAX(CASE WHEN urun > 0 THEN teslim_day END) t1 FROM sr_ko GROUP BY 1 ORDER BY 1 DESC`),
+      env.DB.prepare(`SELECT day, amount FROM sr_mov WHERE deleted=0 AND kind='in'`),
+      // Bizde kapıda ödemeli + teslim edilmiş, Sürat dökümünde hiç yok (ya da tahsilatsız)
+      env.DB.prepare(`SELECT s.ref, s.order_no, substr(s.live_teslim,1,10) teslim, json_extract(s.addr,'$.codTip') tip, json_extract(s.addr,'$.cod') cod, s.tracking, (SELECT MAX(k.urun) FROM sr_ko k WHERE k.web = upper(s.ref)) kurun, (SELECT COUNT(*) FROM sr_ko k WHERE k.web = upper(s.ref)) kn
+        FROM sr_ship s LEFT JOIN sr_cost c ON c.no = replace(replace(s.order_no,'#',''),'KB','')
+        WHERE s.tracking IS NOT NULL AND s.mode <> 'manual' AND json_extract(s.addr,'$.codTip') > 0 AND s.live_teslim IS NOT NULL AND COALESCE(s.live_und, c.undelivered, 0) = 0
+          AND substr(s.live_teslim,1,10) <= (SELECT MAX(teslim_day) FROM sr_ko WHERE urun > 0 AND pay_day IS NOT NULL)
+          AND NOT EXISTS (SELECT 1 FROM sr_ko k WHERE k.web = upper(s.ref) AND k.urun > 0)
+          AND NOT EXISTS (SELECT 1 FROM sr_ret r WHERE r.no = replace(replace(s.order_no,'#',''),'KB',''))
+        ORDER BY s.live_teslim DESC LIMIT 400`),
+      env.DB.prepare(`SELECT COUNT(*) n, MIN(evrak_day) a, MAX(COALESCE(pay_day, tahsilat_day, evrak_day)) b, MAX(at) at FROM sr_ko`),
+      // Kart mı nakit mi: ödenen kapıda ödemelilerde teslim → ödeme gün farkı (kural doğrulaması)
+      env.DB.prepare(`SELECT json_extract(s.addr,'$.codTip') tip, COUNT(*) n, MIN(julianday(k.pay_day) - julianday(k.teslim_day)) mn, MAX(julianday(k.pay_day) - julianday(k.teslim_day)) mx FROM sr_ko k JOIN sr_ship s ON upper(s.ref) = k.web WHERE k.urun > 0 AND k.pay_day IS NOT NULL AND k.teslim_day IS NOT NULL GROUP BY 1`)]);
+    const mv = mR.results, pays = pR.results.map(g => { const net = r2(g.borc || 0), got = g.day ? r2(mv.filter(x => Math.abs(Date.parse(x.day) - Date.parse(g.day)) <= 2 * 86400000).reduce((a, x) => a + (x.amount || 0), 0)) : 0;
+      return { day: g.day, n: g.n || 0, nf: g.nf || 0, urun: r2(g.urun || 0), tasima: r2(g.tasima || 0), kom: r2(g.kom || 0), erken: r2(g.erken || 0), net, got, kesinti: g.day && got ? r2(net - got) : null, t0: g.t0, t1: g.t1 }; });
+    const un = uR.results.map(x => ({ ref: x.ref, no: x.order_no, teslim: x.teslim, tip: x.tip, cod: r2(x.cod || 0), why: x.kn ? 'Sürat tahsilatsız göstermiş' : 'Sürat dökümünde yok' }));
+    return json({ ok: true, info: zR.results[0] || null, pays, un, unAmt: r2(un.reduce((a, x) => a + x.cod, 0)), lag: cR.results });
+  }
   if (path === '/api/srcari/summary') {
     // Sürat cari: alacak = kapıda tahsil edilen; borç = kargo ücretleri; hareketler = Sürat'ın aktardığı (in) / bizim ödediğimiz (out) / düzeltme
     const t = await env.DB.prepare(`SELECT COUNT(*) n, SUM(fee) fee, SUM(CASE WHEN cod>0 THEN cod END) codAll, SUM(CASE WHEN cod>0 THEN 1 END) codN, SUM(CASE WHEN cod>0 AND collected=1 THEN COALESCE(NULLIF(coll_amt,0), cod) END) coll, SUM(CASE WHEN cod>0 AND collected=1 THEN 1 END) collN, SUM(CASE WHEN cod>0 AND collected=0 THEN cod END) pend, MIN(day) a, MAX(day) b FROM sr_rows WHERE COALESCE(cancelled,0)=0`).first();
