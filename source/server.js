@@ -131,6 +131,12 @@ async function init0(env) {
   if (!(await env.DB.prepare(`SELECT 1 FROM settings WHERE k='mig_retcargo_all1'`).first())) { try { await env.DB.batch([env.DB.prepare(`INSERT INTO settings(k,v) VALUES('mig_retcargo_all1','1')`), env.DB.prepare('DELETE FROM daily_stats'), setStmt(env, 'home_cache', '')]); } catch (e) {} } // iade siparişlerinde gidiş kargosu da iade kargosuna: kâr günleri yeniden hesaplanır
   if (!(await env.DB.prepare(`SELECT 1 FROM settings WHERE k='mig_kb_off1'`).first())) { try { await kbOff(env); } catch (e) { try { await setSetting(env, 'kb_off_err', iso() + ' · ' + String(e.message || e).slice(0, 300)); } catch (e2) {} } } // 24.11.2026: Kristal Bardak Backstage'den kaldırıldı
   if (!(await env.DB.prepare(`SELECT 1 FROM settings WHERE k='mig_fix1117'`).first())) { try { await fix1117(env); } catch (e) { try { await setSetting(env, 'fix1117_err', iso() + ' · ' + String(e.message || e).slice(0, 300)); } catch (e2) {} } }
+  if (!(await env.DB.prepare(`SELECT 1 FROM settings WHERE k='mig_retloss1'`).first())) { try { // 01.12.2026: iade zararı = gidiş + iade fark; depoya ulaşan her iade kârda işaretli olsun
+    await env.DB.batch([env.DB.prepare(`INSERT INTO settings(k,v) VALUES('mig_retloss1','1')`),
+      env.DB.prepare(`INSERT INTO sr_cost(no, tracking, cost, desi, cod_amount, undelivered, durum, teslim, at, ret_real) SELECT r.no, r.takip, CASE WHEN r.fee > 0 THEN r.fee END, r.desi, COALESCE(r.cod,0), 1, substr('İade · ' || COALESCE(r.durum,''),1,80), r.teslim, ?1, 1 FROM sr_ret r JOIN sr_ret_in i ON i.takip = r.takip WHERE r.no IS NOT NULL AND true
+        ON CONFLICT(no) DO UPDATE SET undelivered=1, ret_real=1`).bind(iso()),
+      setStmt(env, 'gkd_cursor', '2026-10-17'), /* Sürat gidiş ücretleri baştan yeniden çekilir (iade işaretinin sildiği ücretler geri gelir) */
+      env.DB.prepare(`DELETE FROM daily_stats WHERE day >= '2026-10-17'`), setStmt(env, 'home_cache', '')]); } catch (e) { try { await setSetting(env, 'retloss_err', iso() + ' · ' + String(e.message || e).slice(0, 200)); } catch (e2) {} } }
   if (!(await env.DB.prepare(`SELECT 1 FROM settings WHERE k='mig_srret_profit1'`).first())) { try {
     await env.DB.batch([env.DB.prepare(`INSERT INTO settings(k,v) VALUES('mig_srret_profit1','1')`),
       env.DB.prepare(`UPDATE sr_cost SET undelivered=0, ret_real=NULL, cost=NULL, durum=NULL WHERE ret_real=1 AND no IN (SELECT no FROM sr_ret r WHERE no IS NOT NULL AND NOT EXISTS (SELECT 1 FROM sr_ret_in i WHERE i.takip = r.takip))`),
@@ -502,6 +508,7 @@ const SH_FREE_SHIP = 700, SH_SHIP_FEE = 100, SH_COD_CASH = 50, SH_COD_CARD = 100
 const SURAT_DIRECT_FROM = '2026-10-17T07:00:00.000Z', SURAT_POST_TAX = 0.0235; // 17.10.2026 10:00 (TR) sonrası anlaşmalı Sürat
 const suratDirectPrice = (d) => d <= 5 ? 102 : d <= 10 ? 144 : d <= 15 ? 168 : 192; // KDV dahil; 20 desi üstü şimdilik 192
 const srSmsFor = (fee, dateIso, cod) => { if (!cod) return 0; const u = fee.srSmsUntil; return (!u || trDay(Date.parse(dateIso)) < u) ? (Number(fee.srSms) || 0) : 0; }; // SMS sadece kapıda ödemeli gönderide (online gönderide Sürat SMS almıyor), iptal tarihine kadar
+const srRetFark = (d) => d <= 5 ? 53.74 : d <= 10 ? 75.23 : d <= 15 ? 87.5 : 100; // Sürat 'İade Fark Faturası' (KDV dahil; KÖ Detay: 84× 53,74 · 7× 75,23 · 1× 87,50); 15 desi üstü tahmini
 const suratDirectCod = (t) => r2(30 + Math.max(0, Math.ceil((t - 1000) / 100 - 1e-9)) * 1.5); // 0–1000 TL 30 TL, üzerindeki her 100 TL +1,50
 /* ---------- PayTR (Shopify online ödemelerin komisyonu): Satış ve İade İşlem Dökümü servisi ---------- */
 async function ptCreds(env) { const s = await getSettings(env, ['pt_id', 'pt_key', 'pt_salt']); return { id: env.PAYTR_MERCHANT_ID || s.pt_id || '', key: env.PAYTR_MERCHANT_KEY || s.pt_key || '', salt: env.PAYTR_MERCHANT_SALT || s.pt_salt || '' }; }
@@ -1415,8 +1422,8 @@ async function srRetStock(env, takip, on, auto) {
   return { ok: true, lines: L, orderNo: o.order_no };
 }
 // Sürat iade listesindeki gönderi: siparişte 'teslim edilemedi' (satış ve maliyet yok), ücret Sürat'ın kestiği
-const srRetMark = (env, no, x) => env.DB.prepare(`INSERT INTO sr_cost(no, tracking, cost, desi, cod_amount, undelivered, durum, teslim, at, ret_real) VALUES(?1,?2,?3,?4,?5,1,?6,?7,?8,1) ON CONFLICT(no) DO UPDATE SET tracking=excluded.tracking, cost=excluded.cost, desi=excluded.desi, cod_amount=excluded.cod_amount, undelivered=1, durum=excluded.durum, teslim=excluded.teslim, at=excluded.at, ret_real=1`)
-  .bind(no, x.takip, x.fee || null, x.desi || null, x.cod || 0, ('İade · ' + (x.durum || '')).slice(0, 80), x.teslim || null, iso());
+const srRetMark = (env, no, x) => env.DB.prepare(`INSERT INTO sr_cost(no, tracking, cost, desi, cod_amount, undelivered, durum, teslim, at, ret_real) VALUES(?1,?2,?3,?4,?5,1,?6,?7,?8,1) ON CONFLICT(no) DO UPDATE SET tracking=excluded.tracking, cost=COALESCE(excluded.cost, sr_cost.cost), desi=COALESCE(excluded.desi, sr_cost.desi), cod_amount=excluded.cod_amount, undelivered=1, durum=excluded.durum, teslim=excluded.teslim, at=excluded.at, ret_real=1`) /* iade kaydında ücret yoksa gidiş ücreti (Sürat) kalır */
+  .bind(no, x.takip, Number(x.fee) > 0 ? x.fee : null, x.desi || null, x.cod || 0, ('İade · ' + (x.durum || '')).slice(0, 80), x.teslim || null, iso());
 // Sürat iadesinin anlık durumu: sipariş koduyla (WebSiparisKodu) iki cariye sorulur, takip no'su tutan kayıt alınır. Sadece gösterim
 async function srRetLive(env, x) {
   const web = String(x.web || '').trim(); if (!web) return { err: 'Bu iadenin Sürat\'ta sipariş kodu yok (şube elle açmış); anlık sorgu yapılamıyor, durum yüklediğin Excel\'den.' };
@@ -1452,7 +1459,7 @@ async function srGkdWindow(env, acct, d0) {
     if (us && !ua) { ret++; st.push(env.DB.prepare(`INSERT INTO sr_ret(takip, web, gonderen, il, fatura, teslim, durum, fee, desi, cod, no, how, at) VALUES(?1,?2,'','',?3,?4,?5,?6,NULL,0,?7,?8,?9)
         ON CONFLICT(takip) DO UPDATE SET web=COALESCE(NULLIF(excluded.web,''), sr_ret.web), teslim=COALESCE(excluded.teslim, sr_ret.teslim), durum=excluded.durum, fee=excluded.fee, no=CASE WHEN sr_ret.how='manual' THEN sr_ret.no ELSE COALESCE(sr_ret.no, excluded.no) END, how=CASE WHEN sr_ret.no IS NULL AND excluded.no IS NOT NULL THEN excluded.how ELSE sr_ret.how END, at=excluded.at`)
         .bind(takip, x.WebSiparisKodu || '', dt(x.OlusturulmaTarihi), tes || null, durum, tut, no || null, no ? 'servis' : '', iso())); }
-    if (no && tut > 0 && !ua) { fee++; st.push(env.DB.prepare(`INSERT INTO sr_cost(no, tracking, cost, durum, teslim, at, cost_all) VALUES(?1,?2,?3,?4,?5,?6,1) ON CONFLICT(no) DO UPDATE SET cost=CASE WHEN sr_cost.ret_real=1 THEN sr_cost.cost ELSE excluded.cost END, tracking=CASE WHEN sr_cost.ret_real=1 THEN sr_cost.tracking ELSE excluded.tracking END, cost_all=CASE WHEN sr_cost.ret_real=1 THEN sr_cost.cost_all ELSE 1 END, teslim=CASE WHEN sr_cost.ret_real=1 THEN sr_cost.teslim ELSE COALESCE(excluded.teslim, sr_cost.teslim) END, at=excluded.at`)
+    if (no && tut > 0 && !ua) { fee++; st.push(env.DB.prepare(`INSERT INTO sr_cost(no, tracking, cost, durum, teslim, at, cost_all) VALUES(?1,?2,?3,?4,?5,?6,1) ON CONFLICT(no) DO UPDATE SET cost=CASE WHEN sr_cost.ret_real=1 AND sr_cost.cost IS NOT NULL THEN sr_cost.cost ELSE excluded.cost END, tracking=CASE WHEN sr_cost.ret_real=1 THEN sr_cost.tracking ELSE excluded.tracking END, cost_all=CASE WHEN sr_cost.ret_real=1 THEN sr_cost.cost_all ELSE 1 END, teslim=CASE WHEN sr_cost.ret_real=1 THEN sr_cost.teslim ELSE COALESCE(excluded.teslim, sr_cost.teslim) END, at=excluded.at`)
         .bind(no, takip, tut, durum || null, us ? null : (tes || null), iso())); } }
   if (st.length) { st.push(env.DB.prepare('DELETE FROM daily_stats WHERE day >= ?1').bind(a.toISOString().slice(0, 10)), setStmt(env, 'home_cache', '')); for (let k = 0; k < st.length; k += 80) await env.DB.batch(st.slice(k, k + 80)); }
   return { n: G.length, fee, ret, to: b.toISOString().slice(0, 10) };
@@ -3299,10 +3306,9 @@ async function computeProfit(env, from, to, ch0) {
         let d = 0, miss = 0; for (const x of rows) { const q = x.qty + x.retQ, dz = x.pr && Number(x.pr.desi_m) > 0 ? Number(x.pr.desi_m) : DM && x.l.pkey ? DM.unitOf(x.l.pkey) : (x.pr && Number(x.pr.desi) > 0 ? Number(x.pr.desi) : null); if (!dz) { miss++; d += q; } else d += dz * q; }
         const sc = srCost.get(no), real = sc && sc.cost !== null && sc.cost > 0;
         const desi = sc && sc.desi !== null ? Math.ceil(sc.desi) : dRound(d), base = real ? r2(sc.cost) : r2(suratDirectPrice(desi) * (1 + SURAT_POST_TAX) + srSmsFor(fee, ord.date, cod));
-        if (sc && sc.undelivered) { // teslim edilemedi: gidiş tam + dönüş yarı fiyat; kapıda ödeme bedeli ve müşteriden gelir yok
-          undel = true; shInc = 0; shReal = real;
-          if (real && sc.ret_real) { cargo = base; cargoInfo.push(`TESLİM EDİLEMEDİ · Sürat iade listesi · Sürat'ın kestiği ücret ${base} TL · ${sc.durum || ''}`); }
-          else { cargo = r2(base * 1.5); cargoInfo.push(`TESLİM EDİLEMEDİ · Sürat ${real ? 'gerçek ücret' : 'tarife'} ${base} TL + dönüş yarı fiyat ${r2(base / 2)} TL · ${sc.durum || ''}`); } }
+        if (sc && sc.undelivered) { // teslim edilemedi / iade: Sürat gidiş ücretini (kapıda ödeme bedeli dahil) + iade fark faturasını keser; müşteriden gelir yok
+          undel = true; shReal = real; const out = real ? base : r2((suratDirectPrice(desi) + (cod ? suratDirectCod(gross + shInc) : 0)) * (1 + SURAT_POST_TAX) + srSmsFor(fee, ord.date, cod)), fk = srRetFark(desi); shInc = 0;
+          cargo = r2(out + fk); cargoInfo.push(`TESLİM EDİLEMEDİ / İADE · gidiş ${real ? `${out} TL (Sürat gerçek ücret)` : `${out} TL (tarife + kapıda ödeme bedeli, tahmini)`} + Sürat iade fark faturası ${fk} TL · ${sc.durum || ''}`); }
         else { const cf = cod && !(real && sc.cost_all) ? suratDirectCod(gross + shInc) : 0; /* Sürat servisinden gelen ücret kapıda bedeli zaten içerir */ cargo = r2(base + cf); shReal = real ? cod !== null : (!miss && cod !== null);
           cargoInfo.push(`Sürat (anlaşmalı) · ${desi} desi${!real && miss ? ` (${miss} ürünün desisi yok, 1 sayıldı)` : ''}${desi > 20 ? ' · 20 desi üstü!' : ''} · ${real ? `gerçek ücret ${base} TL (Sürat raporu)` : `${suratDirectPrice(desi)} TL + %2,35 posta vergisi`}${cf ? ` + kapıda ödeme bedeli ${cf} TL` : ''} · ${pm}${incTxt}`); } }
       else if (bk && bk.fee !== null) { const cc = card && /s[üu]rat/i.test(bk.handler || '') ? r2((gross + shInc) * 0.045) : 0;
@@ -3315,9 +3321,8 @@ async function computeProfit(env, from, to, ch0) {
       let d = 0, miss = 0; for (const x of rows) { const q = x.qty + x.retQ, dz = x.pr && Number(x.pr.desi_m) > 0 ? Number(x.pr.desi_m) : (x.pr && Number(x.pr.desi) > 0 ? Number(x.pr.desi) : null); if (!dz) { miss++; d += q; } else d += dz * q; }
       const sc = srCost.get(no), real = sc && sc.cost !== null && sc.cost > 0;
       const desi = sc && sc.desi !== null ? Math.ceil(sc.desi) : dRound(d), base = real ? r2(sc.cost) : r2(suratDirectPrice(desi) * (1 + SURAT_POST_TAX) + srSmsFor(fee, ord.date, true));
-      if (sc && sc.undelivered) { undel = true; shReal = real;
-        if (real && sc.ret_real) { cargo = base; cargoInfo.push(`TESLİM EDİLEMEDİ · Sürat iade listesi · Sürat'ın kestiği ücret ${base} TL · ${sc.durum || ''}`); }
-        else { cargo = r2(base * 1.5); cargoInfo.push(`TESLİM EDİLEMEDİ · Sürat ${real ? 'gerçek ücret' : 'tarife'} ${base} TL + dönüş yarı fiyat ${r2(base / 2)} TL · ${sc.durum || ''}`); } }
+      if (sc && sc.undelivered) { undel = true; shReal = real; const out = real ? base : r2((suratDirectPrice(desi) + suratDirectCod(gross)) * (1 + SURAT_POST_TAX) + srSmsFor(fee, ord.date, true)), fk = srRetFark(desi);
+        cargo = r2(out + fk); cargoInfo.push(`TESLİM EDİLEMEDİ / İADE · gidiş ${real ? `${out} TL (Sürat gerçek ücret)` : `${out} TL (tarife + kapıda ödeme bedeli, tahmini)`} + Sürat iade fark faturası ${fk} TL · ${sc.durum || ''} · Kristal Bardak`); }
       else { const cf = !(real && sc.cost_all) ? suratDirectCod(gross) : 0; cargo = r2(base + cf); shReal = real;
         cargoInfo.push(`Sürat (anlaşmalı) · ${desi} desi${!real && miss ? ` (${miss} ürünün desisi yok, 1 sayıldı)` : ''} · ${real ? `gerçek ücret ${base} TL (Sürat)` : `${suratDirectPrice(desi)} TL + %2,35 posta vergisi`}${cf ? ` + kapıda ödeme bedeli ${cf} TL` : ''} · kapıda nakit · Kristal Bardak`); } }
     // Platform hizmet bedeli: sipariş saat <kesim> (15:00) öncesi geldiyse indirimli (Bugün Kargoda), sonrası normal. Fatura detayı gelince gerçeği yazılır.
