@@ -1263,7 +1263,7 @@ const lhCmp = (a, b) => lhNum(a.code) - lhNum(b.code) || String(a.code || '').lo
 const kbUnit = (sh) => { const q = (sh.lines || []).reduce((t, l) => t + (Number(l.qty) || 0), 0); return q ? Math.round((Number((sh.addr || {}).cod) || 0) / q * 100) / 100 : 0; }; // Kristal Bardak: birim fiyat = tutar ÷ adet
 // Set ürünün satırının hemen altına içindeki ürünler (↳) eklenir; adet = sipariş adedi × paket çarpanı × setteki adet
 function lblSetLines(lines){ const byCode = new Map(); for (const x of S.products.values()) if (x.code) byCode.set(String(x.code), x);
-  const out = []; for (const l of lines) { out.push(l); const p = l.code && byCode.get(String(l.code)); if (!p || !p.set || !p.set.length) continue;
+  const out = []; for (const l of lines) { out.push(l); const p = l.code && byCode.get(String(l.code)); if (!p || !p.set || !p.set.length || p.lblClosed) continue; /* 'Etikette içini açma' işaretli set (ör. Hediye) tek satır */
     for (const [k, n] of p.set) { const c = S.products.get(k); if (!c) continue; out.push({ name: '↳ ' + (c.name || c.sku || ''), code: c.code, qty: (Number(l.qty) || 1) * (Number(l.factor) || 1) * (Number(n) || 1), unit: null, image: c.image, sub: true }); } }
   return out; }
 async function suratPrint(list){
@@ -3024,7 +3024,7 @@ function setCard(p){
   const units = (p.set || []).reduce((a, x) => a + x[1], 0);
   return `<div class="banner" style="background:var(--accent-soft);margin:6px 0"><div><b>Set ürün (${fmtN(units)} parça).</b> Stoğu içindeki ürünlerden hesaplanır: şu an en fazla <b>${fmtN(p.qty)} set</b>. Set satılınca içindeki ürünlerden düşer; giriş, çıkış ve sayımı içindeki ürünlerin sayfasından yap.</div></div>
     <div class="list" style="box-shadow:none">${rows}</div>
-    <div class="row" style="margin-top:8px"><button class="btn sm" data-act="bundle-edit" data-id="${esc(p.id)}">Set içeriğini düzenle</button></div>`;
+    <div class="row" style="margin-top:8px;gap:8px;flex-wrap:wrap"><button class="btn sm" data-act="bundle-edit" data-id="${esc(p.id)}">Set içeriğini düzenle</button><label class="row small" style="gap:6px;cursor:pointer"><input type="checkbox" data-act="lbl-closed" data-id="${esc(p.id)}" ${p.lblClosed ? 'checked' : ''}> Kargo etiketinde içini açma</label></div>`;
 }
 // ---- "Set mi?": adından set olabileceği tahmin edilen ürünler; Evet → içeriği seçilir, Hayır → bir daha sorulmaz ----
 const SET_RX = /(^|[^a-zçğıöşü])(set|seti|setleri|tak[ıi]m|tak[ıi]m[ıi])(?![a-zçğıöşü])|(^|[^0-9])([2-9]|[1-9][0-9]+)\s*['’`]?\s*(li|lı|lu|lü|lik|lık|luk|lük)(?![a-zçğıöşü])|(^|[^0-9])([2-9]|[1-9][0-9]+)\s*(adet|parça|parca|par[cç]al[ıi])(?![a-zçğıöşü])|\s\+\s/i;
@@ -5179,6 +5179,8 @@ document.addEventListener('click', async e => {
     case 'perf-clear': PERF.length = 0; try { localStorage.removeItem('lb-perf'); } catch(e) {} renderSheet(false); break;
     case 'srko-open': { const C = cS(); if (C.ko) { C.ko = null; render(); } else await srKoLoad(); break; }
     case 'setq-open': openSheet('setq', {}); break;
+    case 'lbl-closed': { const p = S.products.get(id); if (!p) break; const on = !!b.checked;
+      await run(async () => { await api('/api/products/lblclosed', {key: id, on}); p.lblClosed = on; toast(on ? 'Kargo etiketinde içi açılmayacak; sadece ürün adı yazılır.' : 'Kargo etiketinde içindeki ürünler yazılacak.'); }); break; }
     case 'hideout': case 'showout': { const p = S.products.get(id); if (!p || b.disabled) break; const on = act === 'hideout'; b.disabled = true;
       await run(async () => { await api('/api/products/hideout', {keys: [id], on}); p.hideOut = on; render(); toast(on ? 'Gizlendi. Filtrelerdeki "Gizlenenler"den geri açabilirsin; stok gelince kendiliğinden görünür.' : 'Tükenen listesine geri alındı.'); }); b.disabled = false; break; }
     case 'sq-sel': { S.sqSel = S.sqSel || new Set(); S.sqSel.has(id) ? S.sqSel.delete(id) : S.sqSel.add(id); renderSheet(false); break; }
