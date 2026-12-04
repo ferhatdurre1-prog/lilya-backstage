@@ -131,6 +131,12 @@ async function init0(env) {
   if (!(await env.DB.prepare(`SELECT 1 FROM settings WHERE k='mig_retcargo_all1'`).first())) { try { await env.DB.batch([env.DB.prepare(`INSERT INTO settings(k,v) VALUES('mig_retcargo_all1','1')`), env.DB.prepare('DELETE FROM daily_stats'), setStmt(env, 'home_cache', '')]); } catch (e) {} } // iade siparişlerinde gidiş kargosu da iade kargosuna: kâr günleri yeniden hesaplanır
   if (!(await env.DB.prepare(`SELECT 1 FROM settings WHERE k='mig_kb_off1'`).first())) { try { await kbOff(env); } catch (e) { try { await setSetting(env, 'kb_off_err', iso() + ' · ' + String(e.message || e).slice(0, 300)); } catch (e2) {} } } // 24.11.2026: Kristal Bardak Backstage'den kaldırıldı
   if (!(await env.DB.prepare(`SELECT 1 FROM settings WHERE k='mig_fix1117'`).first())) { try { await fix1117(env); } catch (e) { try { await setSetting(env, 'fix1117_err', iso() + ' · ' + String(e.message || e).slice(0, 300)); } catch (e2) {} } }
+  if (!(await env.DB.prepare(`SELECT 1 FROM settings WHERE k='mig_dup_track1'`).first())) { try { // 04.12.2026: aynı müşterinin 2. siparişine 1.'nin takip no'su bağlanmıştı (#3208 ← #3129)
+    const D = (await env.DB.prepare(`SELECT s.ref, s.order_no, s.tracking FROM sr_ship s WHERE COALESCE(s.tracking,'') <> '' AND EXISTS (SELECT 1 FROM sr_ship t WHERE t.tracking = s.tracking AND t.gid <> s.gid AND t.at < s.at)`).all()).results;
+    const st = [env.DB.prepare(`INSERT INTO settings(k,v) VALUES('mig_dup_track1', ?1)`).bind(JSON.stringify(D.map(x => [x.order_no, x.tracking])).slice(0, 3000))];
+    for (const x of D) { st.push(env.DB.prepare(`UPDATE sr_ship SET tracking=NULL, fulfilled_at=NULL, live_durum=NULL, live_yer=NULL, live_teslim=NULL, live_und=NULL, track_msg=?2 WHERE ref=?1`).bind(x.ref, 'Yanlış bağlanan takip no kaldırıldı (' + x.tracking + ', başka siparişin); doğrusu gelince Shopify düzeltilir'),
+      env.DB.prepare(`DELETE FROM sr_cost WHERE no=?1 AND tracking=?2`).bind(String(x.order_no || '').replace(/^#|^KB/g, ''), x.tracking)); }
+    st.push(REV(env)); await env.DB.batch(st); } catch (e) { try { await setSetting(env, 'dup_track_err', iso() + ' · ' + String(e.message || e).slice(0, 200)); } catch (e2) {} } }
   if (!(await env.DB.prepare(`SELECT 1 FROM settings WHERE k='mig_retloss1'`).first())) { try { // 01.12.2026: iade zararı = gidiş + iade fark; depoya ulaşan her iade kârda işaretli olsun
     await env.DB.batch([env.DB.prepare(`INSERT INTO settings(k,v) VALUES('mig_retloss1','1')`),
       env.DB.prepare(`INSERT INTO sr_cost(no, tracking, cost, desi, cod_amount, undelivered, durum, teslim, at, ret_real) SELECT r.no, r.takip, CASE WHEN r.fee > 0 THEN r.fee END, r.desi, COALESCE(r.cod,0), 1, substr('İade · ' || COALESCE(r.durum,''),1,80), r.teslim, ?1, 1 FROM sr_ret r JOIN sr_ret_in i ON i.takip = r.takip WHERE r.no IS NOT NULL AND true
@@ -1257,7 +1263,10 @@ async function srQueryRest(creds, ref) {
   let last = null;
   for (const [ck, pw] of tries) { const x = await srRest('KargoTakipHareketDetayi', { CariKodu: ck, Sifre: pw, WebSiparisKodu: ref }); last = x;
     const j = x.j && typeof x.j === 'object' ? x.j : null, G = j && Array.isArray(j.Gonderiler) ? j.Gonderiler : [];
-    if (G.length) { const g = G.find(z => z && z.KargoTakipNo) || G[0];
+    if (G.length) { const R = String(ref || '').toLocaleUpperCase('tr').replace(/[^A-Z0-9]/g, ''), own = (z) => z && Object.entries(z).some(([k, v]) => /siparis|ozel|referans|web/i.test(k) && String(v ?? '').toLocaleUpperCase('tr').replace(/[^A-Z0-9]/g, '') === R);
+      const mine = G.filter(own), pool = mine.length ? mine : (G.length === 1 ? G : []); /* aynı alıcının başka gönderileri de dönebilir: eşleşmeyen alınmaz */
+      if (!pool.length) return { no: '', durum: `Sürat ${G.length} gönderi döndürdü, hiçbiri ${ref} değil; bağlanmadı`, raw: '', rest: true };
+      const g = pool.find(z => z && z.KargoTakipNo) || pool[0];
       return { no: String(g.KargoTakipNo || '').trim(), durum: [g.KargonunDurumu, g.KargonunBulunduguYer].filter(Boolean).join(' · ').slice(0, 160), sayi: Number(g.KargonunDurumuSayi) || 0, tutar: Number(g.Tutar) || null, desi: Number(g.ToplamDesiKg) || null, teslim: g.TeslimTarihi || '', iade: g.IadeDurum, raw: JSON.stringify(g).slice(0, 600), rest: true }; }
     const m = srRestMsg(x); if (!srAuthErr(m)) return { no: '', durum: m || 'Gönderi bulunamadı', raw: m, rest: true }; }
   const m = srRestMsg(last); return { no: '', durum: m, raw: m, rest: true, auth: true };
@@ -1395,7 +1404,9 @@ async function srTrackOne(env, row, cr, c, restOnly) {
     if (!q.no && row.gid && deep) { const olds = (await env.DB.prepare(`SELECT ref FROM sr_ship WHERE gid=?1 AND ref<>?2 AND COALESCE(mode,'') <> 'manual' ORDER BY at DESC LIMIT 4`).bind(row.gid, row.ref).all()).results.map(x => x.ref);
       for (const r0 of olds) { const q1 = await srQuery(env, cr, r0, restOnly); if (q1.no) { q = q1; q.raw = (q1.durum || q1.raw) + ' (eski etiket ' + r0 + ')'; break; } } }
     if (!q.no && alt && deep && /bulunamad|yok|kay[ıi]t/i.test(q.durum || q.raw)) { const q2 = await srQuery(env, cr, alt, restOnly); if (q2.no || !/bulunamad/i.test(q2.durum || q2.raw)) q = q2; }
-    tr = q.no; msg = q.no ? (q.durum || q.raw) : (q.raw || '') + (restOnly ? ` [${cr.acct === 'cod' ? 'kapıda ödeme carisi' : 'normal cari'} ${String(cr.cari || '').slice(-2)}]` : ''); }
+    tr = q.no; msg = q.no ? (q.durum || q.raw) : (q.durum || q.raw || '') + (restOnly ? ` [${cr.acct === 'cod' ? 'kapıda ödeme carisi' : 'normal cari'} ${String(cr.cari || '').slice(-2)}]` : ''); }
+  if (tr) { const other = await env.DB.prepare(`SELECT order_no FROM sr_ship WHERE tracking=?1 AND gid<>?2 LIMIT 1`).bind(tr, row.gid || '').first(); /* aynı alıcının başka siparişinin takip no'su bağlanmaz (#3208 ← #3129) */
+    if (other) { msg = `Bulunan takip no ${tr} ${other.order_no} siparişine ait; bağlanmadı`; tr = ''; } }
   const st = [env.DB.prepare('UPDATE sr_ship SET tracking=?2, track_at=?3, track_msg=?4 WHERE ref=?1').bind(row.ref, tr || null, iso(), String(msg || '').slice(0, 600))];
   let fulfilled = false, ferr = '';
   if (tr && !row.fulfilled_at && kbIsGid(row.gid)) fulfilled = true; /* Kristal Bardak: Shopify'a yazılmaz, takip no gelince gönderildi sayılır */ else if (tr && !row.fulfilled_at && shConfigured(c)) { try { const fr = await shFulfill(env, c, row.gid, tr); if (fr && fr.already) await shFixTracking(env, c, row.gid, tr); fulfilled = true; } catch (e) { ferr = String(e.message || e).slice(0, 300); } } // Shopify'da zaten kargolanmışsa takip no güncellenir
@@ -5079,7 +5090,8 @@ ${catalog}` });
     const { results } = await env.DB.prepare(`SELECT * FROM sr_ship s WHERE at > ?1 AND COALESCE(mode,'') <> 'manual' AND at = (SELECT MAX(at) FROM sr_ship t WHERE t.gid = s.gid)`).bind(iso(Date.now() - 30 * 86400000)).all();
     const out = [], miss = [], fixed = []; let already = 0;
     const costSt = [];
-    for (const r of results) { const m = srByTrack(rows, r.tracking) || srMatch(rows, r), tn = m && srRowTrack(m);
+    const taken = new Map(); { const T = (await env.DB.prepare(`SELECT tracking, gid FROM sr_ship WHERE COALESCE(tracking,'') <> ''`).all()).results; for (const t of T) if (!taken.has(t.tracking)) taken.set(t.tracking, t.gid); }
+    for (const r of results) { let m = srByTrack(rows, r.tracking) || srMatch(rows, r); if (m && taken.has(srRowTrack(m)) && taken.get(srRowTrack(m)) !== r.gid) m = null; /* aynı alıcının eski gönderisi: başka siparişin takip no'su bağlanmaz */ const tn = m && srRowTrack(m);
       if (m) { const g = srPick(m); if (g.cost !== null || g.undelivered) costSt.push(env.DB.prepare('INSERT INTO sr_cost(no, tracking, cost, desi, cod_amount, undelivered, durum, teslim, at, planned) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10) ON CONFLICT(no) DO UPDATE SET planned=excluded.planned, tracking=CASE WHEN sr_cost.ret_real=1 THEN sr_cost.tracking ELSE excluded.tracking END, cost=CASE WHEN sr_cost.ret_real=1 THEN sr_cost.cost ELSE COALESCE(excluded.cost, sr_cost.cost) END, desi=COALESCE(excluded.desi, sr_cost.desi), cod_amount=CASE WHEN sr_cost.ret_real=1 THEN sr_cost.cod_amount ELSE excluded.cod_amount END, undelivered=CASE WHEN sr_cost.ret_real=1 THEN 1 ELSE excluded.undelivered END, durum=excluded.durum, teslim=excluded.teslim, at=excluded.at').bind(String(r.order_no || '').replace(/\D/g, ''), tn || null, g.cost, g.desi, g.cod, g.undelivered ? 1 : 0, g.durum, g.teslim, iso(), g.planned || null)); }
       if (!tn) { if (!r.fulfilled_at) miss.push(r.order_no); continue; }
       if (r.fulfilled_at) { // zaten kargolandı: numara farklıysa (eski hatalı okuma) düzelt
