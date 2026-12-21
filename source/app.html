@@ -1057,11 +1057,12 @@ async function addrResearch(A, o, s){ const a = A.edit[o.gid] || addrForm(o.addr
   if (pl) { qs.push({k: 'q', v: `${pl[1]} ${pl[2]}, ${il0}`}); why.push(pl[2].toLocaleLowerCase('tr')); }
   if (!qs.length) return {fail: true};
   const r = await api('/api/shaddr/geosearch', {qs}), votes = {}, reasons = {};
+  if (s.conflict && s.t) { const k = s.t.province + '|' + s.t.city; votes[k] = 1; reasons[k] = ['adreste yazıyor']; } // müşterinin yazdığı ilçe de 1 oy; posta kodu verisi zayıf olduğu için yarım oy
   r.res.forEach((L, i) => { const found = new Set();
     for (const g of L || []) { const il = ilFind(g.province || g.state || ''); if (il == null || !ils.includes(TR_IL[il])) continue;
       for (const k of ['town', 'county', 'city_district', 'district', 'municipality', 'city']) { const d = g[k] && ilceFind(TR_IL[il], g[k]); if (d) { found.add(TR_IL[il] + '|' + d); break; } } }
     let F = [...found]; if (cands) F = F.filter(x => cands.some(c => c.province + '|' + c.city === x));
-    if (F.length === 1) { votes[F[0]] = (votes[F[0]] || 0) + 1; (reasons[F[0]] = reasons[F[0]] || []).push(why[i]); } });
+    if (F.length === 1) { votes[F[0]] = (votes[F[0]] || 0) + (qs[i].k === 'postalcode' ? 0.5 : 1); (reasons[F[0]] = reasons[F[0]] || []).push(why[i]); } });
   const top = Object.entries(votes).sort((x, y) => y[1] - x[1]); if (!top.length || (top[1] && top[1][1] === top[0][1])) return {fail: true};
   const [p, c] = top[0][0].split('|'); return {pick: {province: p, city: c}, why: reasons[top[0][0]].join(' + ')}; }
 async function addrResLoad(A){ if (A.resBusy || A.geoBusy || !A.data) return; A.res = A.res || {};
