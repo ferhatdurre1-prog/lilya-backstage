@@ -1019,7 +1019,7 @@ function addrFix(a){
   return b;
 }
 // İl/ilçe önerisi (Sürat sorunlu): önce müşterinin yazdığı adresin içinden, yoksa Shopify'ın harita konumundan (OpenStreetMap)
-const ADDR_NEED = /^(İl yok|İl tanınmadı|İlçe yok|İlçe yerine il|İl ile ilçe karışmış|İlçe .* bulunamadı)/;
+const ADDR_NEED = /^(İl yok|İl tanınmadı|İlçe yok|İlçe yerine il|İl ile ilçe karışmış|İlçe .* bulunamadı|İlçe yazımı|İlçe hep büyük)/;
 const foldSp = s => ' ' + String(s || '').toLocaleLowerCase('tr').replace(/ç/g,'c').replace(/ğ/g,'g').replace(/ı/g,'i').replace(/i̇/g,'i').replace(/ö/g,'o').replace(/ş/g,'s').replace(/ü/g,'u').replace(/[^a-z0-9]+/g,' ').trim() + ' ';
 const ADDR_STREET = /^(mah|mahalle|mahallesi|mh|cad|cadde|caddesi|cd|sok|sokak|sokagi|sk|bulvar|bulvari|blv|koy|koyu|site|sitesi|sit|apt|apartmani|yolu|yol|cikmazi|meydani|carsisi|deresi|tepe)\b/;
 let ILCE_ALL = null; // ilçe adı → bulunduğu iller
