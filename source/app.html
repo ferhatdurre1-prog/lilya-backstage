@@ -1040,26 +1040,51 @@ function addrGuessGeo(g){ if (!g || g.err) return null; const il = ilFind(g.prov
 function addrSug(A, o){ const a = A.edit[o.gid] || addrForm(o.addr || {}); if (!addrIssues(a, o).some(i => ADDR_NEED.test(i[1]))) return null;
   const same = x => x && trFold(x.city) === trFold(a.city) && trFold(x.province) === trFold(a.province);
   const t = addrGuessText(a), G = (A.geo || {})[o.gid], g = addrGuessGeo(G), lat = o.addr && o.addr.latitude;
-  if (t && g && (t.province !== g.province || t.city !== g.city)) return {conflict: true, t, g};
+  const R = (A.res || {})[o.gid]; if (R && R.pick && (!(t && g) || [t.city, g.city].includes(R.pick.city) || !t || !g)) return same(R.pick) ? null : {...R.pick, src: 'arastirma', why: R.why};
+  if (t && g && (t.province !== g.province || t.city !== g.city)) return {conflict: true, t, g, busy: R && R.busy};
   if (t) return same(t) ? null : {...t, src: 'adres'};
   if (g) return same(g) ? null : {...g, src: 'harita'};
   if (lat != null && G === undefined) return {wait: true};
-  return {none: true}; }
+  return {none: true, busy: R && R.busy}; }
+// Çelişki / bulunamadı: adresteki mahalle, posta kodu ve yer adı (belediye, okul, site…) haritada aranır; çoğunluk hangi ilçeyi gösteriyorsa o önerilir
+async function addrResearch(A, o, s){ const a = A.edit[o.gid] || addrForm(o.addr || {}), txt = [a.address1, a.address2, a.company].join(' ');
+  const ils = [...new Set([s.t && s.t.province, s.g && s.g.province, ilFind(a.province) != null ? TR_IL[ilFind(a.province)] : null].filter(Boolean))]; if (!ils.length) return {fail: true};
+  const cands = s.conflict ? [s.t, s.g] : null, il0 = ils[0], qs = [], why = [];
+  const mah = [...txt.matchAll(/([\p{L}\d]+)\s*(?:mahallesi|mahalle|mah\.?|mh\.?)(?=[\s,.\/]|$)/giu)].map(m => m[1]).filter(w => !/^\d+$/.test(w)).pop();
+  if (mah) { qs.push({k: 'q', v: `${mah} Mahallesi, ${il0}`}); why.push('mahalle'); }
+  const z = String(a.zip || '').trim(); if (/^\d{5}$/.test(z) && ils.some(x => TR_IL.indexOf(x) + 1 === +z.slice(0, 2))) { qs.push({k: 'postalcode', v: z}); why.push('posta kodu'); }
+  const pl = [...txt.matchAll(/([\p{L}]{3,})\s+(belediyesi|hastanesi|okulu|lisesi|ortaokulu|ilkokulu|sitesi|üniversitesi|camii|adliyesi|hükümet konağı|kaymakamlığı)/giu)].pop();
+  if (pl) { qs.push({k: 'q', v: `${pl[1]} ${pl[2]}, ${il0}`}); why.push(pl[2].toLocaleLowerCase('tr')); }
+  if (!qs.length) return {fail: true};
+  const r = await api('/api/shaddr/geosearch', {qs}), votes = {}, reasons = {};
+  r.res.forEach((L, i) => { const found = new Set();
+    for (const g of L || []) { const il = ilFind(g.province || g.state || ''); if (il == null || !ils.includes(TR_IL[il])) continue;
+      for (const k of ['town', 'county', 'city_district', 'district', 'municipality', 'city']) { const d = g[k] && ilceFind(TR_IL[il], g[k]); if (d) { found.add(TR_IL[il] + '|' + d); break; } } }
+    let F = [...found]; if (cands) F = F.filter(x => cands.some(c => c.province + '|' + c.city === x));
+    if (F.length === 1) { votes[F[0]] = (votes[F[0]] || 0) + 1; (reasons[F[0]] = reasons[F[0]] || []).push(why[i]); } });
+  const top = Object.entries(votes).sort((x, y) => y[1] - x[1]); if (!top.length || (top[1] && top[1][1] === top[0][1])) return {fail: true};
+  const [p, c] = top[0][0].split('|'); return {pick: {province: p, city: c}, why: reasons[top[0][0]].join(' + ')}; }
+async function addrResLoad(A){ if (A.resBusy || A.geoBusy || !A.data) return; A.res = A.res || {};
+  const need = adOrd(A).filter(o => adTab(A, o) === 'bad' && !A.res[o.gid]).map(o => ({o, s: addrSug(A, o)})).filter(x => x.s && (x.s.conflict || x.s.none)); if (!need.length) return;
+  A.resBusy = true; try { for (const {o, s} of need) { A.res[o.gid] = {busy: true}; if (S.tab === 'addr') render();
+      try { A.res[o.gid] = await addrResearch(A, o, s); } catch (e) { A.res[o.gid] = {fail: true}; }
+      if (S.tab === 'addr') render(); } } finally { A.resBusy = false; } }
 function addrSugHtml2(A, o){ const s = addrSug(A, o); if (!s) return ''; const g = esc(o.gid), btn = (x, t) => `<button class="btn sm primary" type="button" data-act="ad-sug" data-id="${g}" data-p="${esc(x.province)}" data-c="${esc(x.city)}">${t}</button>`;
   const box = h => `<div class="banner" style="margin:0;background:var(--accent-soft)"><div class="row" style="gap:6px;flex-wrap:wrap;align-items:center">${h}</div></div>`;
   if (s.wait) return box('<span class="small muted">📍 Haritada il/ilçe aranıyor…</span>');
+  if (s.busy) return box('<span class="small muted">🔎 Adres araştırılıyor (mahalle, posta kodu, yer adı)…</span>');
   if (s.none) return box('<span class="small">📍 Adreste ve haritada il/ilçe bulunamadı. <b>Müşteriyi ara</b> ya da Shopify\'da haritaya bak.</span>');
   if (s.conflict) return box(`<span class="small">📍 <b>Adres ile harita farklı ilçe gösteriyor</b>, birini seç:</span>${btn(s.t, `Adrese göre: ${esc(s.t.city)} / ${esc(s.t.province)}`)}${btn(s.g, `Haritaya göre: ${esc(s.g.city)} / ${esc(s.g.province)}`)}`);
-  return box(`<span class="small">📍 Önerilen: <b>${esc(s.city)} / ${esc(s.province)}</b> <span class="muted">· ${s.src === 'adres' ? 'adresin içinde yazıyor' : 'Shopify harita konumundan'}</span></span>${btn(s, 'Uygula')}`); }
+  return box(`<span class="small">📍 Önerilen: <b>${esc(s.city)} / ${esc(s.province)}</b> <span class="muted">· ${s.src === 'adres' ? 'adresin içinde yazıyor' : s.src === 'arastirma' ? '🔎 araştırıldı: ' + esc(s.why) + ' bu ilçeyi gösteriyor' : 'Shopify harita konumundan'}</span></span>${btn(s, 'Uygula')}`); }
 // Sorunlu sekmesi açıkken konumu olan siparişler için haritadan il/ilçe (sırayla, 6'şar)
 async function addrGeoLoad(A){ if (A.geoBusy || !A.data) return; A.geo = A.geo || {};
   const need = adOrd(A).filter(o => adTab(A, o) === 'bad' && o.addr && o.addr.latitude != null && A.geo[o.gid] === undefined && addrIssues(A.edit[o.gid] || addrForm(o.addr), o).some(i => ADDR_NEED.test(i[1])));
-  if (!need.length) return; A.geoBusy = true;
+  if (!need.length) { addrResLoad(A); return; } A.geoBusy = true;
   try { for (let i = 0; i < need.length; i += 6) { const part = need.slice(i, i + 6);
       try { const r = await api('/api/shaddr/geo', {pts: part.map(o => ({gid: o.gid, lat: o.addr.latitude, lng: o.addr.longitude}))}); for (const o of part) A.geo[o.gid] = r.geo[o.gid] || {err: 'bulunamadı'}; }
       catch (e) { for (const o of part) A.geo[o.gid] = {err: errText(e)}; }
       if (S.tab === 'addr') render(); } }
-  finally { A.geoBusy = false; } }
+  finally { A.geoBusy = false; } addrResLoad(A); }
 // İl adı → Shopify il kodu: önce mağazadaki diğer siparişlerde görülen kod, yoksa aynı biçimle plakadan üretilir (ör. TR-34)
 function ilCode(name){ const A = aS(), f = trFold(name); if (A.codes[f]) return A.codes[f]; const i = ilFind(name); if (i == null) return '';
   const fmt = A.codeFmt || {pre: 'TR-', w: 2}; return fmt.pre + String(i + 1).padStart(fmt.w, '0'); } // Shopify Türkiye il kodu: TR-plaka
@@ -5749,7 +5774,7 @@ document.addEventListener('click', async e => {
       A.edit[id] = {...(A.edit[id] || addrForm(o.addr || {})), province: b.dataset.p, city: b.dataset.c}; toast('İl/ilçe forma yazıldı. Kontrol edip "Kaydet"e bas.'); render(); break; }
     case 'ad-sugall': { const A = aS(); if (!A.data) break;
       const L = adOrd(A).filter(o => adTab(A, o) === 'bad').map(o => ({o, s: addrSug(A, o)})).filter(x => x.s && x.s.city && !x.s.conflict); if (!L.length) break;
-      if (!(await confirmBox(`${fmtN(L.length)} siparişin il/ilçesi ${'değiştirilip kaydedilsin mi'}?<br><br><span class="small">${L.map(x => `${esc(x.o.name)}: <b>${esc(x.s.city)} / ${esc(x.s.province)}</b> <span class="muted">(${x.s.src === 'adres' ? 'adresten' : 'haritadan'})</span>`).join('<br>')}</span><br><br><span class="small muted">Shopify siparişlerinde adres güncellenir, Kristal Bardak'ta sadece Backstage'de.</span>`, 'Uygula ve kaydet'))) break;
+      if (!(await confirmBox(`${fmtN(L.length)} siparişin il/ilçesi ${'değiştirilip kaydedilsin mi'}?<br><br><span class="small">${L.map(x => `${esc(x.o.name)}: <b>${esc(x.s.city)} / ${esc(x.s.province)}</b> <span class="muted">(${x.s.src === 'adres' ? 'adresten' : x.s.src === 'arastirma' ? 'araştırma: ' + esc(x.s.why) : 'haritadan'})</span>`).join('<br>')}</span><br><br><span class="small muted">Shopify siparişlerinde adres güncellenir, Kristal Bardak'ta sadece Backstage'de.</span>`, 'Uygula ve kaydet'))) break;
       let k = 0; const errs = [];
       try { for (const {o, s} of L) { progShow('Adresler kaydediliyor', k, L.length, o.name); A.busy[o.gid] = 1;
           const e = {...(A.edit[o.gid] || addrForm(o.addr || {})), province: s.province, city: s.city};

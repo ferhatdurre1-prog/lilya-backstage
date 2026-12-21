@@ -4522,6 +4522,24 @@ ${catalog}` });
     }
     return json({ ok: true, geo: out });
   }
+  if (path === '/api/shaddr/geosearch') { // adres araştırma: mahalle / posta kodu / yer adı aramaları (OpenStreetMap Nominatim, sonuçlar D1'de saklanır)
+    const qs = (Array.isArray(body.qs) ? body.qs : []).slice(0, 4), out = []; let calls = 0;
+    await env.DB.prepare('CREATE TABLE IF NOT EXISTS geo_cache(k TEXT PRIMARY KEY, a TEXT, at TEXT)').run();
+    for (const x of qs) {
+      const kind = x && x.k === 'postalcode' ? 'postalcode' : 'q', v = String((x && x.v) || '').replace(/\s+/g, ' ').trim().slice(0, 120); if (!v) { out.push([]); continue; }
+      const key = 's:' + kind + ':' + v.toLocaleLowerCase('tr'), row = await env.DB.prepare('SELECT a FROM geo_cache WHERE k=?1').bind(key).first();
+      if (row) { try { out.push(JSON.parse(row.a)); } catch (e) { out.push([]); } continue; }
+      if (calls++) await new Promise(r => setTimeout(r, 1100));
+      try {
+        const r = await fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&countrycodes=tr&accept-language=tr&limit=8&${kind}=${encodeURIComponent(v)}`, { headers: { 'User-Agent': 'LilyaBackstage/1.0 (lilyahome.com.tr)', 'Accept-Language': 'tr' } });
+        if (!r.ok) { out.push([]); continue; }
+        const L = ((await r.json()) || []).map(y => y.address || {});
+        await env.DB.prepare('INSERT OR REPLACE INTO geo_cache(k, a, at) VALUES(?1, ?2, ?3)').bind(key, JSON.stringify(L), new Date().toISOString()).run();
+        out.push(L);
+      } catch (e) { out.push([]); }
+    }
+    return json({ ok: true, res: out });
+  }
   if (path === '/api/shaddr/list') {
     const c = await shCreds(env); if (!shConfigured(c)) return bad('Shopify bağlı değil. Önce Bağlantılar bölümünden Shopify\'ı bağla.');
     // Sadece kargolanmamış (iptal edilmemiş) siparişler, tarih sınırı yok; sayfa sayfa (istek başına en çok 200, devamı "Daha fazla yükle" ile)
