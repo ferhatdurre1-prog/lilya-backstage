@@ -1143,7 +1143,7 @@ const SH_API = '2026-07';
 const SH_ADDR_F = 'firstName lastName company address1 address2 city province provinceCode zip country countryCodeV2 phone';
 const SH_SENT_Q = `query($q:String,$after:String){orders(first:50,after:$after,sortKey:CREATED_AT,reverse:true,query:$q){pageInfo{hasNextPage endCursor}nodes{id name createdAt cancelledAt test displayFulfillmentStatus paymentGatewayNames totalPriceSet{shopMoney{amount}} shippingAddress{name city province} fulfillments(first:5){status trackingInfo{number company url}}}}}`;
 const SH_ADDR_Q = `query($q:String,$after:String){orders(first:25,after:$after,sortKey:CREATED_AT,reverse:true,query:$q){pageInfo{hasNextPage endCursor}nodes{id name createdAt cancelledAt closed test displayFulfillmentStatus note email phone
-  paymentGatewayNames totalPriceSet{shopMoney{amount}} totalOutstandingSet{shopMoney{amount}} lineItems(first:20){pageInfo{hasNextPage}nodes{name quantity unfulfilledQuantity}} shippingAddress{${SH_ADDR_F}}}}}`;
+  paymentGatewayNames totalPriceSet{shopMoney{amount}} totalOutstandingSet{shopMoney{amount}} lineItems(first:20){pageInfo{hasNextPage}nodes{name quantity unfulfilledQuantity}} shippingAddress{${SH_ADDR_F} latitude longitude}}}}`;
 /* ---------- Sürat Kargo: ön kabul (kendi barkodumuzla gönderi bildirimi) ----------
    Gönderi, cari kodu + şifreyle web servisine OzelKargoTakipNo (bizim barkodumuz) ile kaydedilir; şube barkodu okutunca adres Sürat'ta çıkar.
    İstek, Sürat'ın kendi WSDL tanımından okunan alan adı ve sırasıyla kurulur (ASMX alan sırasına duyarlı). */
@@ -4504,6 +4504,24 @@ ${catalog}` });
     try { return json({ ok: true, r: await syncShopifyProducts(env, true) }); } catch (e) { return bad(String(e.message || e)); }
   }
   // ---------- Shopify adres düzeltme ----------
+  if (path === '/api/shaddr/geo') { // Shopify'ın adres konumundan il/ilçe (OpenStreetMap Nominatim, ücretsiz; saniyede en çok 1 istek, sonuçlar D1'de saklanır)
+    const pts = (Array.isArray(body.pts) ? body.pts : []).slice(0, 6), out = {}; let calls = 0;
+    await env.DB.prepare('CREATE TABLE IF NOT EXISTS geo_cache(k TEXT PRIMARY KEY, a TEXT, at TEXT)').run();
+    for (const p of pts) {
+      const lat = Number(p.lat), lng = Number(p.lng), gid = String(p.gid || ''); if (!gid || !isFinite(lat) || !isFinite(lng) || (!lat && !lng)) continue;
+      const k = lat.toFixed(4) + ',' + lng.toFixed(4), row = await env.DB.prepare('SELECT a FROM geo_cache WHERE k=?1').bind(k).first();
+      if (row) { try { out[gid] = JSON.parse(row.a); } catch (e) {} continue; }
+      if (calls++) await new Promise(r => setTimeout(r, 1100));
+      try {
+        const r = await fetch(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lng}&zoom=14&addressdetails=1&accept-language=tr`, { headers: { 'User-Agent': 'LilyaBackstage/1.0 (lilyahome.com.tr)', 'Accept-Language': 'tr' } });
+        if (!r.ok) { out[gid] = { err: 'Harita servisi ' + r.status }; continue; }
+        const j = await r.json(), ad = j.address || {};
+        await env.DB.prepare('INSERT OR REPLACE INTO geo_cache(k, a, at) VALUES(?1, ?2, ?3)').bind(k, JSON.stringify(ad), new Date().toISOString()).run();
+        out[gid] = ad;
+      } catch (e) { out[gid] = { err: String(e.message || e).slice(0, 120) }; }
+    }
+    return json({ ok: true, geo: out });
+  }
   if (path === '/api/shaddr/list') {
     const c = await shCreds(env); if (!shConfigured(c)) return bad('Shopify bağlı değil. Önce Bağlantılar bölümünden Shopify\'ı bağla.');
     // Sadece kargolanmamış (iptal edilmemiş) siparişler, tarih sınırı yok; sayfa sayfa (istek başına en çok 200, devamı "Daha fazla yükle" ile)
