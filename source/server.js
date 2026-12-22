@@ -3949,6 +3949,19 @@ async function api(req, env, path, ctx) {
   if (path === '/api/kbpanel') return json(await kbPanel(env, !!body.force));
   if (path === '/api/kbp/profit') { const f = String(body.from || ''), t = String(body.to || ''); if (!/^\d{4}-\d{2}-\d{2}$/.test(f) || !/^\d{4}-\d{2}-\d{2}$/.test(t) || f > t) return bad('Tarih aralığı geçersiz.');
     try { let ads = null; try { ads = JSON.parse((await getSetting(env, 'kp_ads_last')) || 'null'); } catch (e) {} return json({ ok: true, ...(await kpProfit(env, f, t, true)), ads, adsKey: !!String(env.WINDSOR_KEY || '').trim() }); } catch (e) { return bad(String(e.message || e)); } }
+  if (path === '/api/kpaddr/list') { // Kristal Bardak: kargolanmamış siparişler (adres düzeltme 2. ekran)
+    if (!env.KDB) return bad('Kristal Bardak veritabanı bağlı değil.');
+    const { results } = await env.KDB.prepare(`SELECT id, created_at, channel, customer_name, phone, city, district, address, note, qty_elmas, qty_kristal, amount_tl, status, free_reason FROM orders WHERE status IN ('yeni','hazirlaniyor') ORDER BY id DESC LIMIT 300`).all();
+    return json({ ok: true, orders: results || [] }); }
+  if (path === '/api/kpaddr/save') { // adres düzeltmesi Kristal Bardak veritabanına yazılır (sadece kargolanmamış sipariş)
+    if (!env.KDB) return bad('Kristal Bardak veritabanı bağlı değil.');
+    const id = intOr(body.id, 0), t = (v, n) => String(v == null ? '' : v).replace(/\s+/g, ' ').trim().slice(0, n);
+    const name = t(body.name, 80), phone = String(body.phone || '').replace(/\D/g, '').slice(-10), city = t(body.city, 40), district = t(body.district, 60), address = t(body.address, 300);
+    if (!id || !name || !city || !district || address.length < 5) return bad('Ad, il, ilçe ve adres dolu olmalı.');
+    if (phone && !/^5\d{9}$/.test(phone)) return bad('Telefon 05xx xxx xx xx biçiminde olmalı.');
+    const r = await env.KDB.prepare(`UPDATE orders SET customer_name=?2, phone=?3, city=?4, district=?5, address=?6 WHERE id=?1 AND status IN ('yeni','hazirlaniyor')`).bind(id, name, phone ? '0' + phone : '', city, district, address).run();
+    if (!r.meta || !r.meta.changes) return bad('Sipariş bulunamadı ya da kargoya verilmiş.');
+    return json({ ok: true }); }
   if (path === '/api/kbp/adsync') { const r = await kpAdsSync(env, true); return r.ok ? json(r) : bad(r.msg); }
   if (path === '/api/weather') { try { return json(await weatherData(req, body)); } catch (e) { return json({ temp: null }); } }
   if (path === '/api/market') { try { return json(await marketData(env)); } catch (e) { return json({ at: Date.now(), items: [] }); } }
