@@ -476,6 +476,10 @@ async function bsImgs(env) { // Beş Site ürün resimleri (SKU → ilk resim), 
   const r = await wcApi(env, '/products?per_page=50&_fields=id,sku,images', { timeout: 10000 }); const m = new Map();
   if (r.ok && Array.isArray(r.data)) for (const p of r.data) { const src = p.images && p.images[0] && p.images[0].src; if (src) { if (p.sku) m.set(p.sku, src); m.set('id:' + p.id, src); } }
   if (m.size) { BS_CACHE.img = m; BS_CACHE.imgAt = Date.now(); } return m; }
+async function bsSiteImg(site) { // ürünün WooCommerce resmi yok: sitenin satış sayfasındaki og:image (1 gün bellekte)
+  if (!/^[a-z0-9.-]+\.com$/.test(site || '')) return ''; BS_CACHE.og = BS_CACHE.og || {}; const c = BS_CACHE.og[site]; if (c && Date.now() - c.at < 86400000) return c.u;
+  let u = ''; try { const r = await fetch('https://' + site + '/', { headers: { 'user-agent': 'LilyaBackstage/1.0' }, signal: AbortSignal.timeout(8000) }); const t = (await r.text()).slice(0, 60000); const m = t.match(/<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']/i) || t.match(/<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:image["']/i); if (m && m[1].startsWith('https://' + site + '/')) u = m[1]; } catch (e) {}
+  BS_CACHE.og[site] = { u, at: Date.now() }; return u; }
 const BS_SITE_AD = { 'eristemakinasi.com': 'Erişte Makinası', 'patatesezici.com': 'Patates Dilimleyici', 'basmalicirpici.com': 'Basmalı Çırpıcı', 'tavatutucu.com': 'Tava Tutucu', 'kollurende.com': 'Kollu Rende' };
 async function wcApi(env, path, opt = {}) {
   if (!env.WC_KEY || !env.WC_SECRET) return { ok: false, error: 'WC_KEY/WC_SECRET tanımlı değil' };
@@ -4081,8 +4085,9 @@ async function api(req, env, path, ctx) {
     return json({ ok: true, at: BS_CACHE.at, orders: BS_CACHE.list, labels: lb }); }
   if (path === '/api/bs/ships') { // Beş Site etiketleri (Backstage'den verilen gönderiler)
     const ids = (Array.isArray(body.ids) ? body.ids : []).map(Number).filter(x => x > 0).slice(0, 200); if (!ids.length) return json({ ok: true, ships: [] });
-    const rows = await selectIn(env, 'SELECT * FROM bs_ship', 'id', ids), IMG = await bsImgs(env).catch(() => new Map()), li = (t) => JSON.parse(t || '[]').map(l => ({ ...l, image: l.image || IMG.get(l.sku) || '' }));
-    return json({ ok: true, ships: rows.map(r => ({ ref: r.ref, gid: 'bs:' + r.id, order_no: r.ref, adet: r.adet, desi: r.desi, at: r.at, tracking: r.tracking || null, mode: 'bs', printed_at: r.at, addr: JSON.parse(r.addr || '{}'), lines: li(r.lines) })) }); }
+    const rows = await selectIn(env, 'SELECT * FROM bs_ship', 'id', ids), IMG = await bsImgs(env).catch(() => new Map()), OG = {}; for (const r of rows) if (r.site && !(r.site in OG)) OG[r.site] = await bsSiteImg(r.site);
+    const li = (t, site) => JSON.parse(t || '[]').map(l => ({ ...l, image: l.image || IMG.get(l.sku) || OG[site] || '' }));
+    return json({ ok: true, ships: rows.map(r => ({ ref: r.ref, gid: 'bs:' + r.id, order_no: r.ref, adet: r.adet, desi: r.desi, at: r.at, tracking: r.tracking || null, mode: 'bs', printed_at: r.at, addr: JSON.parse(r.addr || '{}'), lines: li(r.lines, r.site) })) }); }
   if (path === '/api/bs/ship') { // Beş Site siparişi Sürat'a (kapıda ödeme carisi), kod BS+sipariş no (WordPress eklentisiyle aynı); siparişe kargo kodu yazılır
     const id = Number(body.id) || 0; if (!(id > 0)) return bad('Sipariş bulunamadı.');
     if (await env.DB.prepare('SELECT 1 FROM bs_ship WHERE id=?1').bind(id).first()) return bad('Bu siparişin Sürat gönderisi zaten Backstage\'den açılmış.');
@@ -4096,7 +4101,7 @@ async function api(req, env, path, ctx) {
     const adres = [a.address_1, a.address_2].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim(), il = /^TR\d\d$/.test(a.state || '') ? BS_IL[Number(a.state.slice(2)) - 1] || '' : '', ilce = String(a.city || '').trim();
     const tel = (() => { let d = String(a.phone || (o.billing || {}).phone || '').replace(/\D/g, ''); if (d.startsWith('90') && d.length === 12) d = d.slice(2); if (d.startsWith('0') && d.length === 11) d = d.slice(1); return d; })();
     const miss = [!name && 'ad soyad', !adres && 'adres', !ilce && 'ilçe', !il && 'il', !/^5\d{9}$/.test(tel) && 'cep telefonu'].filter(Boolean); if (miss.length) return bad('Adreste eksik var: ' + miss.join(', ') + '.');
-    const IMG = await bsImgs(env).catch(() => new Map()), site = M('_bs_site') || o.created_via || '', L = (o.line_items || []).map(l => ({ name: l.name, sku: l.sku || '', qty: Number(l.quantity) || 1, code: '', factor: 1, unit: Number(l.price) || 0, image: IMG.get(l.sku) || IMG.get('id:' + l.product_id) || '' }));
+    const IMG = await bsImgs(env).catch(() => new Map()), site = M('_bs_site') || o.created_via || '', ogI = await bsSiteImg(site), L = (o.line_items || []).map(l => ({ name: l.name, sku: l.sku || '', qty: Number(l.quantity) || 1, code: '', factor: 1, unit: Number(l.price) || 0, image: IMG.get(l.sku) || IMG.get('id:' + l.product_id) || ogI || '' }));
     const cod = r2(Number(o.total) || 0), codTip = M('_bs_odeme') === 'kart' ? 2 : 1; if (!(cod > 0)) return bad('Sipariş tutarı 0; kapıda ödeme tutarı yok.');
     const adet = Math.max(1, Math.min(20, parseInt(body.adet, 10) || 1)), desi = Math.max(0.5, Math.min(300, Number(String(body.desi || cr.desi || 2).replace(',', '.')) || 2));
     const ref = 'BS' + id, icerik = L.map(l => `${l.qty}x ${l.sku || l.name}`).join(', ').slice(0, 100);
