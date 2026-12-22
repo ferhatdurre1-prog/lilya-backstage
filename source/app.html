@@ -2395,7 +2395,7 @@ function bsStage(o){ const k = o.k || {}, d = String(k.durum || '').toLocaleLowe
   if (o.status === 'teslimsiz') return 'iyol';
   if (o.status === 'iade' || o.status === 'refunded') return 'iin';
   return 'iptal'; }
-function bsLoad(force){ const B = S.bsa = S.bsa || {}; if (B.loading || (!force && B.list && Date.now() - B.at < 60000)) return; B.loading = true;
+function bsLoad(force){ const B = S.bsa = S.bsa || {}; if ((B.loading && Date.now() - B.lt < 25000) || (!force && B.list && Date.now() - B.at < 60000)) return; B.loading = true; B.lt = Date.now();
   api('/api/bs/list', force ? {force: 1} : {}).then(r => { B.list = r.orders || []; B.at = Date.now(); B.err = ''; }).catch(e => { B.err = errText(e); }).finally(() => { B.loading = false; if (S.tab === 'addr') render(); }); }
 function bsAddrHtml(A){ const B = S.bsa = S.bsa || {}; bsLoad(false); if (A.view === 'printed') A.view = 'done';
   const CH = [['bad', 'Sorunlu'], ['pending', 'Sürat bekleyen'], ['done', 'Sürat kayıtlı'], ['transit', 'Sürat yolda'], ['delivered', 'Sürat teslim edildi'], ['iyol', 'İade dönüş yolunda'], ['iin', 'İade depoya ulaştı'], ['all', 'Tümü']];

@@ -472,7 +472,7 @@ async function kpImportShips(env) {
 const WC_BASE = 'https://eristemakinasi.com/wp-json/wc/v3', BS_CACHE = { list: null, at: 0 };
 async function wcApi(env, path, opt = {}) {
   if (!env.WC_KEY || !env.WC_SECRET) return { ok: false, error: 'WC_KEY/WC_SECRET tanımlı değil' };
-  const r = await fetch(WC_BASE + path, { method: opt.method || 'GET', headers: { authorization: 'Basic ' + btoa(env.WC_KEY + ':' + env.WC_SECRET), 'content-type': 'application/json', 'user-agent': 'LilyaBackstage/1.0' }, body: opt.body ? JSON.stringify(opt.body) : undefined });
+  const r = await fetch(WC_BASE + path, { method: opt.method || 'GET', headers: { authorization: 'Basic ' + btoa(env.WC_KEY + ':' + env.WC_SECRET), 'content-type': 'application/json', 'user-agent': 'LilyaBackstage/1.0' }, body: opt.body ? JSON.stringify(opt.body) : undefined, signal: AbortSignal.timeout(opt.timeout || 20000) }).catch(e => ({ ok: false, status: 0, headers: new Headers(), text: async () => 'Beş Site yanıt vermedi (' + (e && e.name === 'TimeoutError' ? 'zaman aşımı' : String(e && e.message || e)) + ')' }));
   const t = await r.text(); let d = null; try { d = JSON.parse(t); } catch (e) {}
   return { ok: r.ok, status: r.status, total: r.headers.get('x-wp-total'), data: d, text: d ? undefined : t.slice(0, 400) };
 }
