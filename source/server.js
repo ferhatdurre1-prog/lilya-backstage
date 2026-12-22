@@ -4019,6 +4019,30 @@ async function api(req, env, path, ctx) {
     const st = env.KDB.prepare(`SELECT id, created_at, channel, customer_name, phone, city, district, qty_elmas, qty_kristal, amount_tl, status, status_date, tracking_no, bk_id, bk_status, sr_fee, sr_teslim, sr_sube_at, free_reason FROM orders WHERE ${W[k]}${qs} ORDER BY ${k === 'subede' ? 'COALESCE(sr_sube_at, created_at), id' : 'id DESC'} LIMIT 150`);
     const { results } = await (term ? st.bind('%' + term + '%', term.replace(/^#/, '')) : st).all();
     return json({ ok: true, orders: results || [] }); }
+  if (path === '/api/kp/prices') { if (!env.KDB) return bad('Kristal Bardak veritabanı bağlı değil.'); const x = await kpSettings(env); return json({ ok: true, p: { k1: x.price_1, k2: x.price_2, k6: x.price_6, e1: x.price_e1, e2: x.price_e2, e6: x.price_e6 } }); }
+  if (path === '/api/kp/new') { // Kristal Bardak elle sipariş (WhatsApp / site): Kristal Panel'deki "Yeni sipariş" ile aynı kurallar
+    if (!env.KDB) return bad('Kristal Bardak veritabanı bağlı değil.');
+    const t = (v, n) => String(v == null ? '' : v).replace(/\s+/g, ' ').trim().slice(0, n), I = (v) => { const x = parseInt(v, 10); return Number.isFinite(x) ? x : 0; };
+    let ph = String(body.phone || '').replace(/\D/g, ''); if (ph.length === 12 && ph.startsWith('90')) ph = '0' + ph.slice(2); if (ph.length === 10 && ph.startsWith('5')) ph = '0' + ph;
+    const o = { channel: body.channel === 'site' ? 'site' : 'whatsapp', name: t(body.name, 120), phone: ph.slice(0, 15), city: t(body.city, 40), district: t(body.district, 60), address: t(body.address, 500), note: t(body.note, 500),
+      p1: I(body.p1), p2: I(body.p2), p6: I(body.p6), e: I(body.e), k: I(body.k) };
+    if (!o.name) return bad('Müşteri adı gerekli.'); if (o.phone.length < 10) return bad('Telefon numarası geçersiz.');
+    if (!o.city || !o.district || o.address.length < 5) return bad('İl, ilçe ve adres dolu olmalı.');
+    for (const k of ['p1', 'p2', 'p6', 'e', 'k']) if (o[k] < 0 || o[k] > 600) return bad('Adetler geçersiz.');
+    const g = o.p1 + 2 * o.p2 + 6 * o.p6; if (g < 1) return bad('En az bir paket seç.');
+    if (o.e + o.k !== g) return bad(`Elmas + Kristal (${o.e + o.k}) toplam bardak sayısına (${g}) eşit olmalı.`);
+    const sx = await kpSettings(env), kk = o.p1 * sx.price_1 + o.p2 * sx.price_2 + o.p6 * sx.price_6, ee = o.p1 * sx.price_e1 + o.p2 * sx.price_e2 + o.p6 * sx.price_e6;
+    const auto = !o.e ? kpR2(kk) : !o.k ? kpR2(ee) : Math.round(kk * o.k / (o.e + o.k) + ee * o.e / (o.e + o.k)); // karışık: bardak oranına göre
+    const free = !!body.free, why = ['kirik', 'eksik'].includes(body.free_why) ? body.free_why : 'kirik', fref = I(String(body.free_ref || '').replace(/\D/g, '')) || null;
+    let amt = free ? 0 : String(body.amount ?? '').trim() === '' ? auto : kpR2(Number(String(body.amount).replace(',', '.')));
+    if (!Number.isFinite(amt) || amt < 0 || amt > 1e6) return bad('Tutar geçersiz.');
+    const now = new Date(Date.now() + 3 * 3600000).toISOString().slice(0, 19).replace('T', ' '), dt = String(body.at || '');
+    const created = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(dt) ? dt.slice(0, 16).replace('T', ' ') + ':00' : now;
+    const row = await env.KDB.prepare(`INSERT INTO orders(created_at,order_date,channel,customer_name,phone,city,district,address,pack_1,pack_2,pack_6,qty_elmas,qty_kristal,amount_tl,note,status,status_date,ext_ref,pay_type,free_reason,free_ref)
+      VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,'yeni',?16,NULL,?17,?18,?19) RETURNING id`)
+      .bind(created, created.slice(0, 10), o.channel, o.name, o.phone, o.city, o.district, o.address, o.p1, o.p2, o.p6, o.e, o.k, amt, o.note, now, free ? 'nakit' : body.pay === 'kart' ? 'kart' : 'nakit', free ? why : null, free ? fref : null).first();
+    await env.KDB.prepare('INSERT INTO order_log(order_id,ts,from_status,to_status) VALUES(?1,?2,NULL,?3)').bind(row.id, now, 'yeni').run();
+    return json({ ok: true, id: row.id, amount: amt }); }
   if (path === '/api/kp/ships') { // etiket için Sürat gönderileri (sipariş başına son gönderi)
     const ids = (Array.isArray(body.ids) ? body.ids : []).map(Number).filter(x => x > 0).slice(0, 200); if (!ids.length) return json({ ok: true, ships: [] });
     const rows = (await selectIn(env, 'SELECT * FROM sr_ship', 'gid', ids.map(kpGid))).filter(r => r.mode !== 'manual'), last = new Map(); for (const r of rows.sort((x, y) => String(x.at).localeCompare(String(y.at)))) last.set(r.gid, r);

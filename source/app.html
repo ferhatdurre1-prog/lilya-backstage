@@ -541,6 +541,7 @@ const MT = {sale:'Satış', cancel:'İptal · geri eklendi', ret:'İade kabul', 
 const MT_CLS = {sale:'p-mute', cancel:'p-good', ret:'p-good', in:'p-good', out:'p-mute', count:'p-brass', initial:'p-brass', adjust:'p-warn'};
 const TAB = 't' + Math.random().toString(36).slice(2, 10);
 const ICONS = {
+  kpnew: '<circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/>',
   stock:'<path d="M3 7l9-4 9 4-9 4-9-4z"/><path d="M3 12l9 4 9-4"/><path d="M3 17l9 4 9-4"/>',
   orders:'<path d="M6 2h9l5 5v15H6z"/><path d="M14 2v6h6"/><path d="M9 13h7M9 17h5"/>',
   returns:'<path d="M9 14L4 9l5-5"/><path d="M4 9h11a5 5 0 010 10h-3"/>',
@@ -557,13 +558,13 @@ const ICONS = {
   pay:'<rect x="2.5" y="5" width="19" height="14" rx="2.5"/><path d="M2.5 9.5h19M6.5 15h4"/>',
   out:'<path d="M15 4h4v16h-4"/><path d="M10 8l-4 4 4 4"/><path d="M6 12h10"/>'
 };
-const TABS = [['home','Ana ekran'],['stock','Stoklar'],['buy','Sipariş ver'],['cari','Cariler'],['orders','Siparişler'],['addr','Adres düzeltme'],['returns','İadeler'],['questions','Sorular'],['value','Stok değeri'],['pay','Ödemelerim'],['profit','Kâr'],['reports','Raporlar'],['moves','Hareketler']];
+const TABS = [['home','Ana ekran'],['stock','Stoklar'],['buy','Sipariş ver'],['cari','Cariler'],['orders','Siparişler'],['kpnew','Yeni Kristal siparişi'],['addr','Adres düzeltme'],['returns','İadeler'],['questions','Sorular'],['value','Stok değeri'],['pay','Ödemelerim'],['profit','Kâr'],['reports','Raporlar'],['moves','Hareketler']];
 /* Kullanıcı rolleri: yönetici her şey; depo = kâr ile ilgili ekranlar ve alış fiyatları hariç her şey; izle = her şeyi görür, değiştiremez */
 const ROLE = () => (S.me && S.me.role) || 'admin', isAdmin = () => ROLE() === 'admin', DEPO_NO = ['home','kbprofit','profit','reports','value','pay','cari'];
 const tabOk = (id) => ROLE() !== 'depo' || !DEPO_NO.includes(id); /* depo: kâr ile ilgili ekranlar kapalı */
 const ROLE_NAMES = {admin: 'Yönetici', depo: 'Depo', izle: 'Sadece görüntüleme'};
-const NAV_MAIN = ['stock','value','orders','pay','profit']; // alt çubukta görünenler; diğerleri sol menüde
-const TAB_SHORT = {questions:'Soru', addr:'Adres', buy:'Sipariş ver', reports:'Rapor', home:'Ana ekran', stock:'Stok', orders:'Sipariş', returns:'İade', value:'Değer', profit:'Kâr', moves:'Hareket', pay:'Ödemeler'};
+const NAV_MAIN = ['stock','value','orders','kpnew','pay','profit']; // alt çubukta görünenler; diğerleri sol menüde
+const TAB_SHORT = {kpnew:'Yeni', questions:'Soru', addr:'Adres', buy:'Sipariş ver', reports:'Rapor', home:'Ana ekran', stock:'Stok', orders:'Sipariş', returns:'İade', value:'Değer', profit:'Kâr', moves:'Hareket', pay:'Ödemeler'};
 
 /* ============ Durum ============ */
 const S = {
@@ -941,7 +942,7 @@ function render(){
   $('#bnav').innerHTML = NAV.map(([id, label]) => `<button data-act="tab" data-id="${id}" ${S.tab===id?'aria-current="page"':''}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[id]}</svg>${TAB_SHORT[id]||label}${counts[id]?`<span class="dot">${counts[id]}</span>`:''}</button>`).join('');
   const a = document.activeElement, aid = a && a.id, sel = a && typeof a.selectionStart === 'number' ? [a.selectionStart, a.selectionEnd] : null;
   const v = $('#view');
-  const bn = banners(); v.innerHTML = (S.tab === 'home' && bn ? `<div class="h-ban">${bn}</div>` : bn) + ({home:viewHome, kbprofit:viewKbProfit, stock:viewStock, orders:viewOrders, returns:viewReturns, value:viewValue, profit:viewProfit, moves:viewMoves, reports:viewReports, questions:viewQuestions, addr:viewAddr, buy:viewBuy, cari:viewCari, pay:viewPay}[S.tab])();
+  const bn = banners(); v.innerHTML = (S.tab === 'home' && bn ? `<div class="h-ban">${bn}</div>` : bn) + ({home:viewHome, kpnew:viewKpNew, kbprofit:viewKbProfit, stock:viewStock, orders:viewOrders, returns:viewReturns, value:viewValue, profit:viewProfit, moves:viewMoves, reports:viewReports, questions:viewQuestions, addr:viewAddr, buy:viewBuy, cari:viewCari, pay:viewPay}[S.tab])();
   enhanceTables(v); if (S.tab === 'cari') wkSync(); renderAlerts();
   if (aid) { const el = document.getElementById(aid); if (el && v.contains(el) && el !== document.activeElement) { el.focus(); if (sel && el.setSelectionRange) try { el.setSelectionRange(sel[0], sel[1]); } catch(e){} } }
   renderSync();
@@ -2438,6 +2439,29 @@ setInterval(() => { if (S.tab === 'home' && document.visibilityState === 'visibl
 (() => { let x0 = null, y0 = 0; document.addEventListener('touchstart', e => { const t = e.target; if (S.tab !== 'home' || S.sheet || !e.touches[0] || !(t.closest && t.closest('.hk-swipe, .hk-tabs'))) { x0 = null; return; } x0 = e.touches[0].clientX; y0 = e.touches[0].clientY; }, {passive: true});
   document.addEventListener('touchend', e => { if (x0 === null || S.tab !== 'home') return; const t = e.changedTouches[0], dx = t.clientX - x0, dy = t.clientY - y0; x0 = null; if (Math.abs(dx) < 50 || Math.abs(dy) > Math.abs(dx) * 0.7) return; homePgStep(dx < 0 ? 1 : -1); }, {passive: true});
   document.addEventListener('keydown', e => { if (S.tab !== 'home' || S.sheet || !['ArrowLeft', 'ArrowRight'].includes(e.key)) return; const t = e.target; if (t && t.closest && t.closest('input,select,textarea,[contenteditable]')) return; if (homePgStep(e.key === 'ArrowRight' ? 1 : -1)) e.preventDefault(); }); })();
+/* ============ Kristal Bardak: yeni sipariş (elle) ============ */
+function kpnS(){ if (!S.kpn) S.kpn = {channel: 'whatsapp', p1: 0, p2: 0, p6: 1, e: 0, k: 6, pay: 'nakit', amount: '', free: false, free_why: 'kirik', name: '', phone: '', city: '', district: '', address: '', note: '', free_ref: '', at: ''}; return S.kpn; }
+function kpnAuto(f){ const P = S.kpPrices; if (!P) return null; const g = f.p1 + 2 * f.p2 + 6 * f.p6; if (!g || f.e + f.k !== g) return null;
+  const kk = f.p1 * P.k1 + f.p2 * P.k2 + f.p6 * P.k6, ee = f.p1 * P.e1 + f.p2 * P.e2 + f.p6 * P.e6; return !f.e ? kk : !f.k ? ee : Math.round(kk * f.k / g + ee * f.e / g); }
+function viewKpNew(){ const f = kpnS(); if (!S.kpPrices && !S.kpPricesLoading) { S.kpPricesLoading = true; api('/api/kp/prices', {}).then(r => { S.kpPrices = r.p; S.kpPricesLoading = false; if (S.tab === 'kpnew') render(); }).catch(() => { S.kpPricesLoading = false; }); }
+  const g = f.p1 + 2 * f.p2 + 6 * f.p6, auto = kpnAuto(f), P = S.kpPrices, il = ilFind(f.city), ilces = il == null ? [] : ilceList(TR_IL[il]);
+  const iv = (k, label, ex = '') => `<label class="f">${label}<input class="input" data-kpn="${k}" value="${esc(f[k] ?? '')}" autocomplete="off" ${ex}></label>`;
+  const num = (k, label) => `<label class="f">${label}<div class="row" style="gap:6px;align-items:center"><button class="btn sm" type="button" data-act="kpn-step" data-id="${k}" data-d="-1">−</button><input class="input" data-kpn="${k}" value="${f[k]}" inputmode="numeric" style="width:64px;text-align:center"><button class="btn sm" type="button" data-act="kpn-step" data-id="${k}" data-d="1">+</button></div></label>`;
+  return `<div class="card" style="gap:12px;border:2px solid var(--kb);max-width:720px"><div class="spread"><h2 class="sec" style="margin:0;color:var(--kb)">➕ Yeni Kristal Bardak siparişi</h2></div>
+    <div class="f"><span>Kanal</span><div class="chips">${[['whatsapp', 'WhatsApp'], ['site', 'Site']].map(([v, t]) => `<button class="chip" type="button" data-act="kpn-set" data-id="channel" data-v="${v}" aria-pressed="${f.channel === v}">${t}</button>`).join('')}</div></div>
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px">${iv('name', 'Müşteri adı')}${iv('phone', 'Telefon', 'inputmode="tel" placeholder="05xx xxx xx xx"')}
+      <label class="f">İl<input class="input" data-kpn="city" value="${esc(f.city)}" list="kpn-il" autocomplete="off"></label><label class="f">İlçe<input class="input" data-kpn="district" value="${esc(f.district)}" list="kpn-ilce" autocomplete="off"></label></div>
+    <datalist id="kpn-il">${TR_IL.map(x => `<option value="${esc(x)}">`).join('')}</datalist><datalist id="kpn-ilce">${ilces.map(x => `<option value="${esc(x)}">`).join('')}</datalist>
+    ${iv('address', 'Adres')}
+    <div class="f"><span>Paketler</span><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px">${num('p1', "1'li")}${num('p2', "2'li")}${num('p6', "6'lı")}</div></div>
+    <div class="f"><span>Model · toplam ${fmtN(g)} bardak</span><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px">${num('k', 'Kristal')}${num('e', 'Elmas')}</div>${f.e + f.k !== g ? `<div class="small" style="color:var(--bad)">Elmas + Kristal (${fmtN(f.e + f.k)}) toplam bardağa (${fmtN(g)}) eşit olmalı.</div>` : ''}</div>
+    <label class="chk"><input type="checkbox" data-kpn="free" ${f.free ? 'checked' : ''}> Telafi gönderimi (kırık / eksik, ücretsiz)</label>
+    ${f.free ? `<div class="row" style="gap:10px;flex-wrap:wrap"><div class="chips">${[['kirik', 'Kırık'], ['eksik', 'Eksik']].map(([v, t]) => `<button class="chip" type="button" data-act="kpn-set" data-id="free_why" data-v="${v}" aria-pressed="${f.free_why === v}">${t}</button>`).join('')}</div>${iv('free_ref', 'Hangi siparişin telafisi (no)', 'inputmode="numeric"')}</div>`
+      : `<div class="f"><span>Ödeme</span><div class="chips">${[['nakit', 'Kapıda nakit'], ['kart', 'Kapıda kart']].map(([v, t]) => `<button class="chip" type="button" data-act="kpn-set" data-id="pay" data-v="${v}" aria-pressed="${f.pay === v}">${t}</button>`).join('')}</div></div>
+      <div class="row" style="gap:10px;align-items:end;flex-wrap:wrap">${iv('amount', 'Tutar (boş = otomatik)', `inputmode="decimal" placeholder="${auto == null ? '' : esc(String(auto))}"`)}<div class="small">Otomatik: <b>${auto == null ? '—' : tlS(auto)}</b>${P ? `<div class="muted">Kristal ${P.k1}/${P.k2}/${P.k6} · Elmas ${P.e1}/${P.e2}/${P.e6} TL</div>` : ''}</div></div>`}
+    ${iv('note', 'Not')}
+    <label class="f">Tarih (boş = şimdi)<input class="input" type="datetime-local" data-kpn="at" value="${esc(f.at)}"></label>
+    <button class="btn primary" style="padding:14px;font-size:16px" data-act="kpn-save" ${S.kpnBusy ? 'disabled' : ''}>${S.kpnBusy ? 'Kaydediliyor…' : `Siparişi kaydet${f.free ? ' (telafi, ₺0)' : auto != null || f.amount ? ' · ' + tlS(f.amount ? Number(String(f.amount).replace(',', '.')) : auto) : ''}`}</button></div>`; }
 function kbpItem(o){ const HID = hkHidden(); return `<button class="item" data-act="kbp-open" data-id="today">${orderThumb([...(o.e ? ['p-KB-ELMAS'] : []), ...(o.k ? ['p-L~130~LYAHOME1731'] : [])], [...(o.e ? ['Elmas'] : []), ...(o.k ? ['Kristal'] : [])])}<div class="main"><div class="ttl"><span class="mono">#${esc(String(o.id))}</span> <span style="font-weight:500">${esc(o.name)}</span></div><div class="meta">${chBadge('kristal')}<span>${esc(fmtDate(String(o.at || '').replace(' ', 'T') + '+03:00'))}</span><span>· ${o.e ? fmtN(o.e) + ' Elmas ' : ''}${o.k ? fmtN(o.k) + ' Kristal' : ''}</span>${o.ch === 'whatsapp' ? '<span>· WhatsApp</span>' : ''}${o.free ? '<span>· telafi</span>' : ''}</div></div><div class="end">${o.st === 'iptal' ? '<span class="pill p-mute">İptal</span>' : o.net == null || HID ? '' : `<b class="oprof" style="${profitCls(o.net)}">${tlS(o.net)}</b>`}<div class="small muted">${esc(KP_ST[o.st] || o.st)}</div></div></button>`; }
 function kbpRecent(K){ const L = (K && K.recent) || [], N = matchMedia('(min-width:1000px) and (min-height:560px)').matches ? (innerHeight >= 1000 ? 14 : innerHeight >= 850 ? 12 : innerHeight >= 760 ? 10 : 8) : 3;
   const HID = hkHidden();
@@ -5343,6 +5367,11 @@ document.addEventListener('change', e => { const t = e.target, N = S.addr && S.a
   if (t.id === 'no-rcpt') N.rcpt = t.checked; });
 document.addEventListener('input', e => { const t = e.target; if (!t || t.id !== 'af-in') return; const A = aS(), F = A.field; if (!F) return; F.v = t.value;
   const o = A.data.orders.find(x => x.gid === F.gid), sug = addrSuggest(F.k, F.v, A.edit[F.gid] || addrForm((o && o.addr) || {})), box = $('#af-sug'); if (box && sug) box.innerHTML = addrSugHtml(sug); });
+document.addEventListener('input', e => { const t = e.target; if (!t || !t.dataset || t.dataset.kpn === undefined) return; const f = kpnS(), k = t.dataset.kpn;
+  if (k === 'free') { f.free = t.checked; render(); return; } if (['p1', 'p2', 'p6', 'e', 'k'].includes(k)) { f[k] = Math.max(0, parseInt(t.value, 10) || 0); return; } f[k] = t.value;
+  if (k === 'city') { const dl = document.getElementById('kpn-ilce'), i = ilFind(t.value); if (dl) dl.innerHTML = (i == null ? [] : ilceList(TR_IL[i])).map(x => `<option value="${esc(x)}">`).join(''); }
+  if (k === 'amount') { const btn = document.querySelector('[data-act="kpn-save"]'); if (btn && !S.kpnBusy) btn.textContent = 'Siparişi kaydet · ' + tlS(t.value ? Number(String(t.value).replace(',', '.')) || 0 : kpnAuto(f) || 0); } });
+document.addEventListener('change', e => { const t = e.target; if (!t || !t.dataset || !['p1', 'p2', 'p6', 'e', 'k'].includes(t.dataset.kpn)) return; render(); });
 document.addEventListener('input', e => { const t = e.target; if (!t || !t.dataset || !t.dataset.kpa) return; const K = S.kpa, o = K && K.list && K.list.find(x => String(x.id) === t.dataset.kpa); if (!o) return;
   const f = K.edit[o.id] = K.edit[o.id] || kpForm(o), k = t.dataset.k; if (k === 'name') { const w = t.value.trim().split(/\s+/), last = w.length > 1 ? w.pop() : ''; f.firstName = w.join(' '); f.lastName = last; } else f[k] = t.value;
   if (!document.querySelector(`[data-act="kpa-save"][data-id="${o.id}"]`)) { const p = t.selectionStart; render(); const n = document.querySelector(`input[data-kpa="${o.id}"][data-k="${k}"]`); if (n) { n.focus(); try { n.setSelectionRange(p, p); } catch (x) {} } } });
@@ -5716,6 +5745,14 @@ document.addEventListener('click', async e => {
       if (ships.length) await suratPrint(ships); break; }
     case 'kp-labels': { try { const r = await api('/api/kp/ships', {ids: String(id).split(',').map(Number)}); if (!r.ships.length) { toast('Etiket bulunamadı (panelden verilmiş olabilir).', true); break; } await suratPrint(r.ships); } catch (err) { toast(errText(err), true); } break; }
     case 'shall-pg': { const Z = aS().allS; Z.page = Math.max(1, Z.page + Number(id)); Z.data = null; shAllLoad(aS(), true); render(); window.scrollTo(0, 0); break; }
+    case 'kpn-set': { kpnS()[id] = b.dataset.v; render(); break; }
+    case 'kpn-step': { const f = kpnS(), d = Number(b.dataset.d); f[id] = Math.max(0, (Number(f[id]) || 0) + d); if (['p1', 'p2', 'p6'].includes(id)) { const g = f.p1 + 2 * f.p2 + 6 * f.p6; if (f.e + f.k !== g) { f.e = Math.min(f.e, g); f.k = g - f.e; } } else { const g = f.p1 + 2 * f.p2 + 6 * f.p6; if (id === 'k') f.e = Math.max(0, g - f.k); if (id === 'e') f.k = Math.max(0, g - f.e); } render(); break; }
+    case 'kpn-save': { const f = kpnS(), il = ilFind(f.city), d = il != null ? ilceFind(TR_IL[il], f.district) : null;
+      const amt = f.free ? 0 : f.amount ? Number(String(f.amount).replace(',', '.')) : kpnAuto(f);
+      if (!(await confirmBox(`Kristal Bardak siparişi kaydedilsin mi?<br><br><span class="small">${esc(f.name)} · ${esc(f.phone)}<br>${esc([d || f.district, il != null ? TR_IL[il] : f.city].join(' / '))}<br>${f.k ? fmtN(f.k) + ' Kristal ' : ''}${f.e ? fmtN(f.e) + ' Elmas' : ''} · <b>${f.free ? 'telafi, ₺0' : tlS(amt || 0) + (f.pay === 'kart' ? ' kapıda kart' : ' kapıda nakit')}</b></span>`, 'Kaydet'))) break;
+      S.kpnBusy = true; render();
+      try { const r = await api('/api/kp/new', {...f, city: il != null ? TR_IL[il] : f.city, district: d || f.district}); toast(`Kristal Bardak #${r.id} kaydedildi · ${tlS(r.amount)}`); S.kpn = null; if (S.kpa) S.kpa.at = 0; S.kbp = null; aS().at = 0; } catch (err) { toast(errText(err), true); }
+      S.kpnBusy = false; render(); break; }
     case 'kpa-cancel': { delete S.kpa.edit[id]; render(); break; }
     case 'kpa-save': { const K = S.kpa, o = K.list.find(x => String(x.id) === id), f = K.edit[id]; if (!o || !f) break;
       const il = ilFind(f.province), d = il != null ? ilceFind(TR_IL[il], f.city) : null;
