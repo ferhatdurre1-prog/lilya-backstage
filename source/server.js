@@ -462,7 +462,7 @@ async function kpImportShips(env) {
     const addr = { name: o.customer_name, adres: o.address, il: o.city, ilce: o.district, tel: String(o.phone || '').replace(/\D/g, '').slice(-10), email: '', icerik: `${o.qty_elmas ? o.qty_elmas + 'x KB-ELMAS ' : ''}${o.qty_kristal ? o.qty_kristal + 'x KB-KRISTAL' : ''}`.trim(), codTip: o.free_reason ? 0 : 1, cod: o.free_reason ? 0 : o.amount_tl, kb: 1 };
     const L = [['elmas', 'Kristal Bardak - Elmas', o.qty_elmas], ['kristal', 'Kristal Bardak - Kristal', o.qty_kristal]].filter(x => x[2] > 0).map(([k, nm, q]) => ({ name: nm, sku: k === 'elmas' ? 'KB-ELMAS' : 'KB-KRISTAL', qty: q, code: '', factor: 1 }));
     const at = new Date(Date.parse(String(o.created_at).replace(' ', 'T') + '+03:00') || Date.now()).toISOString();
-    st.push(env.DB.prepare(`INSERT OR IGNORE INTO sr_ship(ref, gid, order_no, adet, desi, addr, lines, msg, at, mode, acct, tracking, track_at, fulfilled_at, printed_at) VALUES(?1,?2,?3,1,?4,?5,?6,'Kristal Panel\\'den aktarıldı',?7,'api',?8,?9,?10,?11,?7)`)
+    st.push(env.DB.prepare(`INSERT OR IGNORE INTO sr_ship(ref, gid, order_no, adet, desi, addr, lines, msg, at, mode, acct, tracking, track_at, fulfilled_at, printed_at) VALUES(?1,?2,?3,1,?4,?5,?6,'Kristal Panelden aktarildi',?7,'api',?8,?9,?10,?11,?7)`)
       .bind(o.bk_id, gid, 'KB' + (KP_OFF + o.id), o.sr_desi || 5, JSON.stringify(addr), JSON.stringify(L), at, o.free_reason ? '' : 'cod', o.tracking_no || null, o.tracking_no ? iso() : null, o.tracking_no ? iso() : null)); n++; }
   for (let i = 0; i < st.length; i += 80) await env.DB.batch(st.slice(i, i + 80));
   return n;
