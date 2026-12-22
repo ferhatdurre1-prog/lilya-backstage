@@ -408,6 +408,25 @@ async function kpAdsSync(env, force) {
   } catch (e) { res = { ok: false, msg: 'Windsor sunucusuna ulaşılamadı.' }; }
   await setSetting(env, 'kp_ads_last', JSON.stringify({ at: Date.now(), ...res })); return res;
 }
+// Kristal Bardak satışları Lilya stoğundan düşer (tek stok): kargoya verilen sipariş düşer, depoya dönen iade / iptal geri eklenir.
+// Başlangıç anından (kp_stock_from, Türkiye saati) sonra kargoya verilenler işlenir; her siparişin uygulanan adedi kp_stock'ta tutulur (iki kez düşmez).
+const KP_PKEY = { kristal: 'p-L~130~LYAHOME1731', elmas: 'p-KB-ELMAS' };
+async function kpStockSync(env) {
+  if (!env.KDB) return; const from = await getSetting(env, 'kp_stock_from'); if (!from) return;
+  await env.DB.prepare('CREATE TABLE IF NOT EXISTS kp_stock(oid INTEGER PRIMARY KEY, e INTEGER, k INTEGER, at TEXT)').run();
+  const rows = (await env.KDB.prepare(`SELECT o.id, o.status, o.qty_elmas, o.qty_kristal FROM orders o WHERE EXISTS (SELECT 1 FROM order_log l WHERE l.order_id=o.id AND l.to_status='kargoda' AND l.ts >= ?)`).bind(from).all()).results || [];
+  if (!rows.length) return;
+  const done = new Map(((await env.DB.prepare('SELECT oid, e, k FROM kp_stock').all()).results || []).map(r => [r.oid, r])), st = [];
+  for (const o of rows) {
+    const on = ['kargoda', 'teslim', 'iade_yolda'].includes(o.status), we = on ? (o.qty_elmas || 0) : 0, wk = on ? (o.qty_kristal || 0) : 0, d = done.get(o.id) || { e: 0, k: 0 };
+    const de = we - d.e, dk = wk - d.k; if (!de && !dk) continue;
+    const note = `Kristal Bardak #${o.id}${on ? '' : o.status === 'iade_depoda' ? ' · iade depoya ulaştı' : ' · iptal'}`;
+    if (de) st.push(...changeQty(env, KP_PKEY.elmas, -de, { type: de > 0 ? 'out' : 'in', channel: 'kristal', note }));
+    if (dk) st.push(...changeQty(env, KP_PKEY.kristal, -dk, { type: dk > 0 ? 'out' : 'in', channel: 'kristal', note }));
+    st.push(env.DB.prepare('INSERT INTO kp_stock(oid, e, k, at) VALUES(?1,?2,?3,?4) ON CONFLICT(oid) DO UPDATE SET e=excluded.e, k=excluded.k, at=excluded.at').bind(o.id, we, wk, iso()));
+  }
+  if (st.length) { st.push(REV(env)); for (let i = 0; i < st.length; i += 90) await env.DB.batch(st.slice(i, i + 90)); }
+}
 async function kpStock(env) {
   const mv = (await env.KDB.prepare('SELECT model, COALESCE(SUM(qty),0) q FROM stock_moves GROUP BY model').all()).results || [];
   const sh = await env.KDB.prepare("SELECT COALESCE(SUM(qty_elmas),0) e, COALESCE(SUM(qty_kristal),0) k FROM orders WHERE status IN ('kargoda','teslim','iade_yolda')").first();
@@ -421,6 +440,7 @@ async function kbPanel(env, force) { // ana ekran: Backstage'in hesabı (KDB)
   const today = kpToday(), ym = today.slice(0, 7), pmStart = new Date(Date.UTC(+ym.slice(0, 4), +ym.slice(5, 7) - 2, 1)).toISOString().slice(0, 10), d59 = kpAdd(today, -59), from = pmStart < d59 ? pmStart : d59;
   try {
     const P = await kpProfit(env, from, today, false), st = await kpStock(env);
+    { const q = (k) => env.DB.prepare('SELECT qty FROM products WHERE key=?1').bind(k).first(); const [qe, qk] = await Promise.all([q(KP_PKEY.elmas), q(KP_PKEY.kristal)]); if (qe && qk) st.free = { elmas: qe.qty, kristal: qk.qty }; } // tek stok: Lilya'daki ürünler
     const sum = (f, t) => { const o = { revenue: 0, profit: 0, n: 0 }; for (const d in P.days) if (d >= f && d <= t) { o.revenue += P.days[d].revenue; o.profit += P.days[d].profit; o.n += P.days[d].orders; } o.revenue = kpR2(o.revenue); o.profit = kpR2(o.profit); o.margin = o.revenue ? o.profit / o.revenue * 100 : null; return o; };
     const dom = +today.slice(8, 10), last = new Date(Date.UTC(+ym.slice(0, 4), +ym.slice(5, 7) - 1, 0)).getUTCDate(), pmEnd = pmStart.slice(0, 8) + String(Math.min(dom, last)).padStart(2, '0');
     return { ok: true, at: Date.now(), today: sum(today, today), ys: sum(kpAdd(today, -1), kpAdd(today, -1)), month: sum(ym + '-01', today), pm: sum(pmStart, pmEnd), d30: sum(kpAdd(today, -29), today), p30: sum(kpAdd(today, -59), kpAdd(today, -30)), pend: st.pend, stock: { free: st.free }, low: P.s.low_stock };
@@ -6216,7 +6236,7 @@ export default {
     }
   },
   // Ana eşitleme her dakika; raporlar 2 dakikada bir ayrı çalışmada (sorgu sınırı ayrı sayılsın, eşitlemeyi yavaşlatmasın)
-  async scheduled(event, env, ctx) { /* Sürat takibi ayrı tetikleyicide: ayrı çalışma, kendi veritabanı sorgu sınırı (ana senkronla paylaşınca sınır doluyordu) */ if (event && event.cron === '*/1 * * * *') { ctx.waitUntil(srTrackCron(env)); return; } ctx.waitUntil(cronRun(env)); ctx.waitUntil(kpAdsSync(env, false).catch(() => {})); ctx.waitUntil(desiRefillCron(env)); ctx.waitUntil(settleCron(env)); /* yedek: ayrı tetikleyici çalışmıyorsa takip burada da yapılır */ ctx.waitUntil((async () => { try { if (Date.now() - (Number(await getSetting(env, 'run_sr_at')) || 0) > 150000) await srTrackCron(env); } catch (e) {} })()); }
+  async scheduled(event, env, ctx) { /* Sürat takibi ayrı tetikleyicide: ayrı çalışma, kendi veritabanı sorgu sınırı (ana senkronla paylaşınca sınır doluyordu) */ if (event && event.cron === '*/1 * * * *') { ctx.waitUntil(srTrackCron(env)); return; } ctx.waitUntil(cronRun(env)); ctx.waitUntil(kpAdsSync(env, false).catch(() => {})); ctx.waitUntil(kpStockSync(env).catch(() => {})); ctx.waitUntil(desiRefillCron(env)); ctx.waitUntil(settleCron(env)); /* yedek: ayrı tetikleyici çalışmıyorsa takip burada da yapılır */ ctx.waitUntil((async () => { try { if (Date.now() - (Number(await getSetting(env, 'run_sr_at')) || 0) > 150000) await srTrackCron(env); } catch (e) {} })()); }
 };
 
 const ICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024"><defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#1d2235"/><stop offset=".55" stop-color="#0f121c"/><stop offset="1" stop-color="#06070b"/></linearGradient><radialGradient id="g1" cx="860" cy="140" r="640" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#6366f1" stop-opacity=".62"/><stop offset="1" stop-color="#6366f1" stop-opacity="0"/></radialGradient><radialGradient id="g2" cx="120" cy="980" r="560" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#22d3ee" stop-opacity=".22"/><stop offset="1" stop-color="#22d3ee" stop-opacity="0"/></radialGradient><linearGradient id="ac" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#a5b4fc"/><stop offset=".5" stop-color="#818cf8"/><stop offset="1" stop-color="#22d3ee"/></linearGradient><clipPath id="r"><rect width="1024" height="1024" rx="230"/></clipPath></defs><g clip-path="url(#r)"><rect width="1024" height="1024" fill="url(#bg)"/><rect width="1024" height="1024" fill="url(#g1)"/><rect width="1024" height="1024" fill="url(#g2)"/><g fill="#fff"><rect x="262" y="236" width="156" height="548" rx="40"/><rect x="262" y="628" width="392" height="156" rx="40"/></g><circle cx="742" cy="706" r="78" fill="url(#ac)"/></g></svg>`;
