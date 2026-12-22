@@ -339,6 +339,11 @@ table.t tfoot td{font-weight:600;background:var(--surface-2);border-top:1px soli
 .sheet-h .tt{flex:1;min-width:0}
 .sheet-h h2{margin:0;font-family:var(--f-display);font-weight:800;font-size:20px;letter-spacing:-.02em;line-height:1.15;overflow-wrap:anywhere}
 .sheet-b{padding:16px 16px calc(28px + env(safe-area-inset-bottom,0px));display:grid;gap:18px}
+.hk-tabs{display:flex;gap:6px;margin:0 0 8px}.hk-tab{flex:1;border:1px solid var(--line);background:var(--surface);color:var(--ink-2);font-weight:700;font-size:14px;padding:8px 4px;border-radius:10px;cursor:pointer}
+.hk-tab.hk-ty[aria-selected="true"]{background:var(--ty-soft);color:var(--ty);border-color:var(--ty)}.hk-tab.hk-sh[aria-selected="true"]{background:var(--sh-soft);color:var(--sh);border-color:var(--sh)}.hk-tab.hk-all[aria-selected="true"]{background:var(--violet-soft);color:var(--violet);border-color:var(--violet)}.hk-tab.hk-kb[aria-selected="true"]{background:var(--kb-soft);color:var(--kb);border-color:var(--kb)}
+.hk-swipe{touch-action:pan-y}.hk-pend{display:block;width:100%;text-align:left;border:1px solid var(--line);background:var(--surface);border-radius:10px;padding:8px 10px;font-size:13px;color:var(--ink-2);cursor:pointer;margin:0 0 6px}.hk-pend b{color:var(--orange)}.hk-pend .up{color:var(--good)}.hk-pend .dn{color:var(--bad)}
+.hk-dots{display:flex;justify-content:center;gap:6px;margin:0 0 10px}.hk-dots span{width:7px;height:7px;border-radius:50%;background:var(--line)}.hk-dots span.on{background:var(--ink-2)}
+.hk-grid.hk-grid3{grid-template-columns:76px repeat(3,minmax(0,1fr))}.hk-grid.hk-grid3 .hk-row{font-size:12px;padding-top:10px}.hk3 .v{font-size:16px}
 .hk-grid{display:grid;grid-template-columns:58px repeat(3,minmax(0,1fr));gap:0;margin-bottom:8px;background:var(--surface);border:1px solid var(--line);border-radius:12px;overflow:hidden;box-shadow:var(--shadow)}
 .hk-ch .sh{display:none}
 .hk-ch{font-weight:700;font-size:11.5px;padding:4px 2px;text-align:center;border-bottom:1px solid var(--line)}
@@ -347,6 +352,7 @@ table.t tfoot td{font-weight:600;background:var(--surface-2);border-top:1px soli
 .hk-row{font-size:10px;font-weight:600;color:var(--ink-3);padding:6px 3px 0 6px;overflow:hidden;border-bottom:1px solid var(--line);line-height:1.2}
 .hk{height:39px;box-sizing:border-box;overflow:hidden;border-left:1px solid var(--line);border-bottom:1px solid var(--line);padding:4px 6px;cursor:pointer;min-width:0}
 .hk-grid>:nth-last-child(-n+4){border-bottom:0}
+.hk-grid.hk-grid3 .hk{height:auto;min-height:44px}
 .hk .v{font-size:14.5px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--good);line-height:1.2}.hk .v .x{font-size:10px;margin-left:2px;font-weight:600}
 .hk .s{font-size:9.5px;color:var(--ink-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.3}
 .hk .up{color:var(--good)}.hk .dn{color:var(--bad)}
@@ -2313,6 +2319,14 @@ function repChart(rows, gran){
   return `<div class="card chart7"><div class="lg"><span><i style="background:var(--blue)"></i>Ciro</span><span><i style="background:var(--good)"></i>Net kâr</span><span><i style="background:var(--bad)"></i>Zarar</span></div><svg viewBox="0 0 ${Wd} ${base + 26}" role="img" aria-label="Dönemlere göre ciro ve net kâr">${g}</svg></div>`;
 }
 /* ============ Ana ekran ============ */
+// Ana ekran sayfaları (sırayla kaydırılır); yeni mağaza eklemek için buraya satır eklenir
+const HK_PAGES = [['trendyol', 'Trendyol', 'hk-ty'], ['shopify', 'Shopify', 'hk-sh'], ['all', 'Toplam', 'hk-all']];
+function homePg(v){ if (v !== undefined) { S.homePg = v; try { localStorage.setItem('lb_homepg', v); } catch (e) {} return v; }
+  if (!S.homePg) { let x = ''; try { x = localStorage.getItem('lb_homepg') || ''; } catch (e) {} S.homePg = HK_PAGES.some(p => p[0] === x) ? x : HK_PAGES[0][0]; } return S.homePg; }
+function homePgStep(d){ const i = HK_PAGES.findIndex(p => p[0] === homePg()), n = HK_PAGES[i + d]; if (!n) return false; homePg(n[0]); render(); return true; }
+(() => { let x0 = null, y0 = 0; document.addEventListener('touchstart', e => { const t = e.target; if (S.tab !== 'home' || S.sheet || !e.touches[0] || !(t.closest && t.closest('.hk-swipe, .hk-tabs'))) { x0 = null; return; } x0 = e.touches[0].clientX; y0 = e.touches[0].clientY; }, {passive: true});
+  document.addEventListener('touchend', e => { if (x0 === null || S.tab !== 'home') return; const t = e.changedTouches[0], dx = t.clientX - x0, dy = t.clientY - y0; x0 = null; if (Math.abs(dx) < 50 || Math.abs(dy) > Math.abs(dx) * 0.7) return; homePgStep(dx < 0 ? 1 : -1); }, {passive: true});
+  document.addEventListener('keydown', e => { if (S.tab !== 'home' || S.sheet || !['ArrowLeft', 'ArrowRight'].includes(e.key)) return; const t = e.target; if (t && t.closest && t.closest('input,select,textarea,[contenteditable]')) return; if (homePgStep(e.key === 'ArrowRight' ? 1 : -1)) e.preventDefault(); }); })();
 function viewHome(){
   homeMaybeLoad();
   const H = S.home && S.home.data;
@@ -2341,9 +2355,19 @@ function viewHome(){
         box(cls, t0(m.profit), `${tk(m.revenue)}${ar(m.revenue, pm.revenue)} · ${mg(m.margin)}`, prof(m.profit), act, id('month'), ar(m.profit, pm.profit)),
         box(cls, t0(d.profit), `${tk(d.revenue)}${ar(d.revenue, p3.revenue)} · ${mg(d.margin)}`, prof(d.profit), act, id('d30'), ar(d.profit, p3.profit)),
         box0(cls, fmtN(pend), `bugün ${fmtN(t.n || 0)} sip. ${ar(t.n || 0, y.n || 0)}`, 'color:var(--orange)', 'orders-new', '')]; };
-    const A = cell('trendyol', 'hk-ty'), B = cell('shopify', 'hk-sh'), Z = cell('all', 'hk-all'), rows = ['Bugün', 'Bu ay', 'Son 30 gün', 'Bekleyen'];
-    h += `<div class="hk-grid"><button type="button" class="hk-eye" data-act="hk-eye" aria-label="${HID ? 'Tutarları göster' : 'Tutarları gizle'}" title="${HID ? 'Tutarları göster' : 'Tutarları gizle'}" style="border:0;background:none;cursor:pointer;color:var(--ink-2);display:flex;align-items:center;justify-content:center;padding:6px"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>${HID ? '' : '<path d="M3 3l18 18"/>'}</svg></button><span class="hk-ch hk-ty">Trendyol</span><span class="hk-ch hk-sh">Shopify</span><span class="hk-ch hk-all">Toplam</span>
-      ${rows.map((r, i) => `<div class="hk-row">${r}</div>${A[i]}${B[i]}${Z[i]}`).join('')}</div>` + homeRecent();
+    // Ana ekran mağaza mağaza: Trendyol → Shopify → Toplam (kaydırarak ya da sekmeyle); sütunlar ciro · kâr · kâr %
+    const PG = HK_PAGES, pg = PG.find(x => x[0] === homePg()) || PG[0], key = pg[0];
+    const src = key === 'all' ? all : null, get = (per) => src ? (src[per] || {}) : cel(C[per], key);
+    const X = {t: get('today'), y: get('ys'), m: get('month'), d: get('d30'), pm: (src ? src.pm : C.pm && C.pm[key]) || {}, p3: (src ? src.p30 : C.p30 && C.p30[key]) || {}};
+    const pend = key === 'all' ? (nw.n || 0) + (nw.sh || 0) : key === 'trendyol' ? nw.n || 0 : nw.sh || 0;
+    const ga = key === 'all' ? 'home-go' : 'home-go2', gid = (per) => key === 'all' ? `${per}-products` : `${per}|${key}`;
+    const line = (lbl, P, prev, per) => { const r = Number(P.revenue) || 0, p = Number(P.profit) || 0, m = P.margin != null ? P.margin : (r ? p / r * 100 : null);
+      return `<div class="hk-row">${lbl}</div>${box('hk3', tk(r), 'ciro', 'color:var(--ink)', ga, gid(per), ar(r, prev.revenue))}${box('hk3', t0(p), 'kâr', prof(p), ga, gid(per), ar(p, prev.profit))}${HID ? box0('hk3', '%••', 'kâr yüzdesi', 'color:var(--ink-3)', ga, gid(per), '') : box0('hk3', mg(m), 'kâr yüzdesi', prof(p), ga, gid(per), '')}`; };
+    h += `<div class="hk-tabs" role="tablist">${PG.map(x => `<button type="button" class="hk-tab ${x[2]}" role="tab" data-act="hk-pg" data-id="${x[0]}" aria-selected="${x[0] === key}">${x[1]}</button>`).join('')}</div>
+      <div class="hk-swipe"><div class="hk-grid hk-grid3"><button type="button" class="hk-eye" data-act="hk-eye" aria-label="${HID ? 'Tutarları göster' : 'Tutarları gizle'}" title="${HID ? 'Tutarları göster' : 'Tutarları gizle'}" style="border:0;background:none;cursor:pointer;color:var(--ink-2);display:flex;align-items:center;justify-content:center;padding:6px"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>${HID ? '' : '<path d="M3 3l18 18"/>'}</svg></button><span class="hk-ch ${pg[2]}">Ciro</span><span class="hk-ch ${pg[2]}">Kâr</span><span class="hk-ch ${pg[2]}">Kâr %</span>
+      ${line('Bugün', X.t, X.y, 'today')}${line('Bu ay', X.m, X.pm, 'month')}${line('Son 30 gün', X.d, X.p3, 'd30')}</div>
+      <button type="button" class="hk-pend" data-act="orders-new">Bekleyen <b>${fmtN(pend)}</b> sipariş <span class="muted">· bugün ${fmtN(X.t.n || 0)} sipariş ${ar(X.t.n || 0, X.y.n || 0)}</span></button>
+      <div class="hk-dots">${PG.map(x => `<span${x[0] === key ? ' class="on"' : ''}></span>`).join('')}</div></div>` + homeRecent(key === 'all' ? '' : key);
   } else if (S.home && S.home.err) h += `<div class="card"><b>Özet alınamadı</b><p class="muted small">${esc(S.home.err)}</p><button class="btn" data-act="home-retry">Tekrar dene</button></div>`;
   else h += `<div class="home-grid">${'<div class="kpi skel" style="height:96px;border-radius:14px"></div>'.repeat(4)}</div><p class="muted small" style="margin:-6px 0 14px">${S.home && S.home.perr ? 'Son hesaplama hatası: ' + esc(S.home.perr) : 'Bu ayın özeti hesaplanıyor…'}</p>`;
   // Dikkat gerektirenler (özet gelmeden de gösterilir)
@@ -2359,12 +2383,12 @@ function viewHome(){
   const act = (label, n, act, id, hot, blink) => `<button class="act${n ? (hot ? ' hot' : '') + (blink ? ' blink' : '') : ' zero'}"${n && blink ? bl() : ''} data-act="${act}"${id ? ` data-id="${id}"` : ''}><span class="l">${label}</span><span class="n">${fmtN(n)} Adet${n ? chev : ''}</span></button>`;
   let conn = '';
   if (st.cls === 'err' || st.cls === 'warn') conn = `<button class="alert-row" data-act="open-import" style="margin-top:4px"><div class="ic" style="background:var(--bad-soft);color:var(--bad)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS.link}</svg></div><div class="tx"><b>${esc(st.text)}</b><span>${esc(st.err || 'Bağlantıyı kontrol et')}</span></div></button>`;
-  h += `<div class="card h-act"><h3 style="margin:0">Aksiyonlar</h3>${conn}<div class="act-grid">
-    ${act('Aksiyon bekleyen iade', pendN, 'ret-tab', 'action', false, true)}
-    ${act('Cevap bekleyen soru', (S.sync.trendyol || {}).qnaWaiting || 0, 'tab', 'questions', true, true)}
-    ${act('Tükenen ürün', ps.filter(p => p.qty <= 0 && !p.mto && !p.hideOut).length, 'home-stock', 'zero', true, true)}
-    ${act('Stoğu azalan', low, 'home-stock', 'low')}
-  </div></div>`;
+  const hp = homePg(), nw2 = (S.sync.trendyol || {}).newOrders || {}, A1 = [];
+  if (hp === 'trendyol' || hp === 'all') A1.push(act('Aksiyon bekleyen iade', pendN, 'ret-tab', 'action', false, true), act('Cevap bekleyen soru', (S.sync.trendyol || {}).qnaWaiting || 0, 'tab', 'questions', true, true));
+  if (hp === 'trendyol') A1.push(act('1 günden eski sipariş', nw2.old || 0, 'orders-new', '', true, true));
+  if (hp === 'shopify') { const w = addrProb(); A1.push(act('Sürat sorunlu adres', w, 'tab', 'addr', true, true), act('Sürat takip no bekleyen', nw2.srWait || 0, 'tab', 'addr', !!nw2.srStuck, !!nw2.srStuck)); }
+  if (hp !== 'shopify') A1.push(act('Tükenen ürün', ps.filter(p => p.qty <= 0 && !p.mto && !p.hideOut).length, 'home-stock', 'zero', true, true), act('Stoğu azalan', low, 'home-stock', 'low'));
+  h += `<div class="card h-act"><h3 style="margin:0">Aksiyonlar</h3>${conn}<div class="act-grid">${A1.join('')}</div></div>`;
   // Kısayollar: sık kullanılan işlemler
   const sc = (label, icon, a, id, blink) => `<button class="act sc${blink ? ' blink' : ''}"${blink ? bl() : ''} data-act="${a}"${id ? ` data-id="${id}"` : ''}><span class="n" style="color:var(--accent)"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icon}</svg></span><span class="l">${label}</span></button>`;
   h += `<div class="card h-sc"><h3 style="margin:0">Kısayollar</h3><div class="act-grid sc-grid">
@@ -2384,13 +2408,13 @@ function withProf(os){ const C = S.profC; return C ? os.map(o => o.prof || !C.ha
 function loadProf(os, tab){ const ids = os.map(o => o.id); if (!ids.length || ROLE() === 'depo') return; S.profC = S.profC || new Map();
   api('/api/orders/prof', {ids}).then(r => { for (const id of ids) if (r.prof[id]) S.profC.set(id, r.prof[id]); if (S.tab === tab) render(); }).catch(() => {}); }
 // Ana ekran: son gelen siparişler (kârıyla), dokununca sipariş açılır
-function homeRecent(){
+function homeRecent(ch){ ch = ch || '';
   const N = matchMedia('(min-width:1000px) and (min-height:560px)').matches ? (innerHeight >= 1000 ? 14 : innerHeight >= 850 ? 12 : innerHeight >= 760 ? 10 : 8) : 3; // bilgisayarda sol sütunu doldurur
-  if (!S.homeOrd || S.homeOrd.rev !== S.rev || (S.homeOrd.n || 3) < N) {
-    if (S.homeOrdLoading !== S.rev) { const rev = S.rev; S.homeOrdLoading = rev;
-      api('/api/orders/page', {page:1, filter:'all', size:N, prof:false}).then(r => { S.homeOrd = {rev, n: N, orders: r.orders.slice(0, N)}; S.homeOrdLoading = null; if (S.tab === 'home') render(); loadProf(r.orders, 'home'); }).catch(() => { S.homeOrdLoading = null; }); }
+  if (!S.homeOrd || S.homeOrd.rev !== S.rev || (S.homeOrd.n || 3) < N || S.homeOrd.ch !== ch) {
+    const lk = S.rev + '|' + ch; if (S.homeOrdLoading !== lk) { const rev = S.rev; S.homeOrdLoading = lk;
+      api('/api/orders/page', {page:1, filter:'all', size:N, prof:false, ...(ch ? {channel: ch} : {})}).then(r => { S.homeOrdLoading = null; const cur = homePg() === 'all' ? '' : homePg(); if (cur !== ch) return; S.homeOrd = {rev, n: N, ch, orders: r.orders.slice(0, N)}; if (S.tab === 'home') render(); loadProf(r.orders, 'home'); }).catch(() => { S.homeOrdLoading = null; }); }
   }
-  const os = withProf((S.homeOrd && S.homeOrd.orders) || S.orders.slice(0, N)).slice(0, N);
+  const os = withProf((S.homeOrd && S.homeOrd.ch === ch && S.homeOrd.orders) || S.orders.filter(o => !ch || o.channel === ch).slice(0, N)).slice(0, N);
   if (!os.length) return '';
   S.extraOrders = S.extraOrders || {}; for (const o of os) if (!findOrder(o.id)) S.extraOrders[o.id] = o;
   return `<div class="card h-rec"><div class="spread"><h3 style="margin:0">Son siparişler</h3><button class="pill" data-act="tab" data-id="orders" style="background:var(--warn-soft);color:var(--orange);border:0;cursor:pointer">Tümü ›</button></div>
@@ -5568,6 +5592,7 @@ document.addEventListener('click', async e => {
     case 'ret-reject': await returnDecision(id, false); break;
     case 'ret-shape': openSheet('ret-shape'); break;
     case 'hk-eye': hkHidden(!hkHidden()); render(); break;
+    case 'hk-pg': homePg(id); render(); break;
     case 'labels': openSheet('labels', {sel: new Set()}); break;
     case 'pt-link': await ptLink(id, 'match', b.dataset.no); break;
     case 'pt-linkin': { const v = String((document.getElementById(b.dataset.in) || {}).value || '').replace(/\D/g, ''); if (!v) { toast('Sipariş numarasını yaz.', true); break; } await ptLink(id, 'match', v); break; }
