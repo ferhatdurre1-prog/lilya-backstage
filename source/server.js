@@ -505,7 +505,7 @@ function bsRow(o) { const M = (k) => { const m = (o.meta_data || []).find(x => x
     items: (o.line_items || []).map(i => ({ n: i.name, sku: i.sku, q: i.quantity })), total: Number(o.total) || 0, odeme: M('_bs_odeme') || (o.payment_method === 'cod' ? 'nakit' : o.payment_method), uyari: M('_bs_uyari'), note: o.customer_note || '',
     k: { kod: M('_bs_kargo_kod'), takip: M('_bs_kargo_takip'), durum: M('_bs_kargo_durum'), yer: M('_bs_kargo_yer'), tur: M('_bs_kargo_tur'), tutar: Number(M('_bs_kargo_tutar')) || 0, iade: M('_bs_kargo_iade'), neden: M('_bs_kargo_neden'), bakildi: Number(M('_bs_kargo_bakildi')) || 0 } }; }
 /* Beş Site kârı: Shopify'ın anlaşmalı Sürat + kapıda ödeme modeliyle (ürün maliyeti eşlenen Backstage ürününden; Sürat gerçek ücreti takip no ile, yoksa tarife + posta vergisi + kapıda ödeme bedeli; teslim edilemeyen / iade: satış 0, gidiş + iade fark faturası zarar). Reklam: ad_spend channel='bessite'. */
-const bsB = () => ({ orders: 0, revenue: 0, sale: 0, product: 0, cargo: 0, ret: 0, ads: 0, profit: 0, cancelled: 0, delivered: 0, in_transit: 0, pending: 0, returning: 0, returned: 0, real: 0, nocost: 0 });
+const bsB = () => ({ orders: 0, revenue: 0, sale: 0, product: 0, pack: 0, comm: 0, cargo: 0, ret: 0, ads: 0, profit: 0, cancelled: 0, delivered: 0, in_transit: 0, pending: 0, returning: 0, returned: 0, real: 0, nocost: 0 });
 async function bsProfit(env, from, to, withOrders) {
   if (!BS_CACHE.list || Date.now() - BS_CACHE.at > 45000) { const e = await SELF_BS_LIST(env); if (e && !BS_CACHE.list) throw new Error(e); }
   const fee = await loadFees(env), M = await bsMap(env), keys = [...new Set(Object.values(M).map(v => v && v.k).filter(Boolean))];
@@ -521,12 +521,13 @@ async function bsProfit(env, from, to, withOrders) {
     let d = 0, miss = 0, product = 0, nocost = false; for (const i of o.items || []) { const pr = PR.get(M[i.sku] && M[i.sku].k), q = Number(i.q) || 1, dz = pr && Number(pr.desi_m) > 0 ? Number(pr.desi_m) : pr && Number(pr.desi) > 0 ? Number(pr.desi) : null; if (!dz) { miss++; d += q; } else d += dz * q; if (pr && pr.cost != null) product += Number(pr.cost) * q; else nocost = true; }
     const gross = Number(o.total) || 0, sc = SC.get(o.k && o.k.takip), real = !!(sc && sc.cost !== null && sc.cost > 0), desi = sc && sc.desi !== null && sc.desi !== undefined ? Math.ceil(sc.desi) : dRound(d), di = String(o.at) + '+03:00';
     const base = real ? r2(sc.cost) : r2(suratDirectPrice(desi) * (1 + SURAT_POST_TAX) + srSmsFor(fee, di, true));
-    let sale = 0, cargo = 0, ret = 0; const und = st === 'returned' || st === 'returning' || !!(sc && sc.undelivered);
+    let sale = 0, cargo = 0, ret = 0, comm = 0; const und = st === 'returned' || st === 'returning' || !!(sc && sc.undelivered);
+    const units = (o.items || []).reduce((a, i) => a + (Number(i.q) || 1), 0), pack = r2((fee.packOrderSh || 0) + (fee.packUnitSh || 0) * units); // Shopify ayarları: paketleme (sipariş + ürün başı)
     if (und) { const out = real ? base : r2((suratDirectPrice(desi) + suratDirectCod(gross)) * (1 + SURAT_POST_TAX) + srSmsFor(fee, di, true)); ret = r2(out + srRetFark(desi)); product = 0; }
-    else { sale = gross; cargo = r2(base + (!(real && sc.cost_all) ? suratDirectCod(gross) : 0)); product = r2(product); }
-    const net = r2(sale - product - cargo - ret);
-    for (const b of bs) { b.orders++; b.revenue += und ? 0 : gross; b.sale += sale; b.product += product; b.cargo += cargo; b.ret += ret; b.profit += net; b[st]++; if (real) b.real++; if (nocost) b.nocost++; }
-    if (withOrders) outO.push({ id: o.id, at: o.at, name: o.name, site: o.site, items: o.items, total: gross, status: o.status, st, real, desi, miss, nocost, e: { sale, product, cargo, ret, net } }); }
+    else { sale = gross; cargo = r2(base + (!(real && sc.cost_all) ? suratDirectCod(gross) : 0)); product = r2(product); comm = r2(gross * (fee.shComm || 0) / 100); } // Meta yardımcısı komisyonu (Shopify ayarı, ciro × %)
+    const net = r2(sale - product - pack - comm - cargo - ret);
+    for (const b of bs) { b.orders++; b.revenue += und ? 0 : gross; b.sale += sale; b.product += product; b.pack += pack; b.comm += comm; b.cargo += cargo; b.ret += ret; b.profit += net; b[st]++; if (real) b.real++; if (nocost) b.nocost++; }
+    if (withOrders) outO.push({ id: o.id, at: o.at, name: o.name, site: o.site, items: o.items, total: gross, status: o.status, st, real, desi, miss, nocost, e: { sale, product, pack, comm, cargo, ret, net } }); }
   for (const a of ads) { const v = Number(a.amount) || 0; total.ads += v; total.profit -= v; if (days[a.day]) { days[a.day].ads += v; days[a.day].profit -= v; } }
   const fin = (b) => { for (const k in b) b[k] = r2(b[k]); b.margin = b.revenue ? r2(b.profit / b.revenue * 100) : null; return b; }; fin(total); for (const k in days) fin(days[k]);
   const out = { from, to, total, days }; if (withOrders) out.orders = outO.sort((a, b) => String(b.at).localeCompare(String(a.at))); return out; }
