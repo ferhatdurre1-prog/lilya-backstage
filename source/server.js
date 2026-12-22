@@ -4102,9 +4102,10 @@ async function api(req, env, path, ctx) {
     return json({ ok: true, at: BS_CACHE.at, orders: BS_CACHE.list, labels: lb, rets: rt, map: await bsMap(env) }); }
   if (path === '/api/bs/map') { // Beş Site ürünü ↔ Backstage stok ürünü
     const M = await bsMap(env); if (body.sku) { const sku = String(body.sku).slice(0, 60), k = String(body.key || '');
-      if (k) { if (!(await env.DB.prepare('SELECT 1 FROM products WHERE key=?1').bind(k).first())) return bad('Ürün bulunamadı.'); if (!M[sku] || M[sku].k !== k) M[sku] = { k, from: new Date(Date.now() + 3 * 3600000).toISOString().slice(0, 19).replace('T', ' ') }; } else delete M[sku];
+      if (k) { if (!(await env.DB.prepare('SELECT 1 FROM products WHERE key=?1').bind(k).first())) return bad('Ürün bulunamadı.'); if (!M[sku] || M[sku].k !== k) M[sku] = { k, from: new Date(Date.now() + 3 * 3600000).toISOString().slice(0, 19).replace('T', ' ') }; if (body.name) M[sku].name = String(body.name).slice(0, 120); } else delete M[sku];
       await setSetting(env, 'bs_map', JSON.stringify(M)); }
     const r = await wcApi(env, '/products?per_page=50&_fields=id,name,sku', { timeout: 10000 });
+    if (r.ok && Array.isArray(r.data)) { let ch = false; for (const p of r.data) if (M[p.sku] && !M[p.sku].name) { M[p.sku].name = p.name; ch = true; } if (ch) await setSetting(env, 'bs_map', JSON.stringify(M)); }
     return json({ ok: true, map: M, products: r.ok && Array.isArray(r.data) ? r.data.filter(p => p.sku).map(p => ({ sku: p.sku, name: p.name })) : [] }); }
   if (path === '/api/bs/find') { // iade okutma: BS kodu ya da Sürat takip no → Beş Site siparişi
     const code = String(body.code || '').trim().toUpperCase().replace(/\s+/g, ''); if (!code) return json({ found: false });
@@ -5845,7 +5846,8 @@ ${catalog}` });
   if (path === '/api/products/listings') {
     const key = String(body.key || '');
     const { results } = await env.DB.prepare('SELECT channel, ext, pkey, orig_pkey, factor, sku, barcode, name, image, ext_qty, passive FROM listings WHERE pkey=?1 ORDER BY channel, name').bind(key).all();
-    return json({ ok: true, listings: results });
+    const BM = await bsMap(env), bes = Object.entries(BM).filter(([, v]) => v && v.k === key).map(([sku, v]) => ({ sku, name: v.name || '', from: v.from || '' }));
+    return json({ ok: true, listings: results, bes });
   }
   if (path === '/api/products/merge') {
     // "from" ürününün bütün ilanları "into" ürününe bağlanır (paket ilanı için adet çarpanıyla); from gizlenir, geçmiş kayıtları kalır

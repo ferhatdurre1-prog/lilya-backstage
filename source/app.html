@@ -2878,7 +2878,7 @@ function pendLine(p){
 // Ürüne bağlı kanal ilanları: hangi ilan satılınca kaç adet düşer, Trendyol'a giden stok, ayırma; başka ürünle birleştirme
 function listingsCard(p){
   const sh = S.sheet;
-  if (!sh.listings || sh.listingsFor !== p.id) { if (sh.listingsLoading !== p.id) { sh.listingsLoading = p.id; api('/api/products/listings', {key: p.id}).then(d => { if (S.sheet === sh) { sh.listings = d.listings; sh.listingsFor = p.id; sh.listingsLoading = null; renderSheet(false); } }).catch(() => { sh.listingsLoading = null; }); }
+  if (!sh.listings || sh.listingsFor !== p.id) { if (sh.listingsLoading !== p.id) { sh.listingsLoading = p.id; api('/api/products/listings', {key: p.id}).then(d => { if (S.sheet === sh) { sh.listings = d.listings; sh.bes = d.bes || []; sh.listingsFor = p.id; sh.listingsLoading = null; renderSheet(false); } }).catch(() => { sh.listingsLoading = null; }); }
     return `<div class="card"><h3>Bağlı ilanlar</h3>${loading()}</div>`; }
   const ls = sh.listings;
   const rows = ls.map(l => { const per = Math.max(1, Number(l.factor) || 1), target = Math.min(Math.max(Math.floor(p.qty / per), 0), 20000);
@@ -2888,7 +2888,8 @@ function listingsCard(p){
       <div class="small">Satılınca stoktan <select class="input" data-lfactor="${esc(l.channel)}|${esc(l.ext)}" style="display:inline-block;width:auto;padding:2px 6px">${[1,2,3,4,5,6,8,10,12,20].concat(per > 20 || ![1,2,3,4,5,6,8,10,12,20].includes(per) ? [per] : []).map(n => `<option value="${n}" ${n === per ? 'selected' : ''}>${n}</option>`).join('')}</select> adet düşer ${tyInfo ? '· ' + tyInfo : ''}</div></div>
       <div>${l.orig_pkey && l.orig_pkey !== l.pkey ? `<button class="btn sm" data-act="l-unlink" data-id="${esc(l.channel)}|${esc(l.ext)}">Ayır</button>` : ls.length > 1 ? `<button class="btn sm" data-act="l-split" data-id="${esc(l.channel)}|${esc(l.ext)}">Ayrı ürün yap</button>` : ''}</div></div>`; }).join('');
   return `<div class="card"><div class="spread"><h3 style="margin:0">Bağlı ilanlar</h3><button class="btn sm" data-act="merge-open" data-id="${esc(p.id)}">Başka ürünle birleştir</button></div>
-    ${ls.length ? `<div class="lines">${rows}</div>` : '<p class="muted small" style="margin:0">Bu ürüne bağlı kanal ilanı yok (elle eklenmiş ürün).</p>'}
+    ${ls.length ? `<div class="lines">${rows}</div>` : (sh.bes || []).length ? '' : '<p class="muted small" style="margin:0">Bu ürüne bağlı kanal ilanı yok (elle eklenmiş ürün).</p>'}
+    ${(sh.bes || []).map(b => `<div class="ln" style="align-items:flex-start"><div style="min-width:0;display:grid;gap:3px"><div><span class="pill" style="background:var(--tm-soft);color:var(--tm)">Beş Site</span> <span style="font-weight:600;overflow-wrap:anywhere">${esc(b.name || b.sku)}</span></div><div class="muted small"><span class="mono">${esc(b.sku)}</span>${b.from ? ' · ' + esc(cDay(b.from.slice(0, 10)) + ' ' + b.from.slice(11, 16)) + "'den beri gelen siparişler" : ''} · satılınca stoktan 1 adet düşer</div></div><div><button class="btn sm" data-act="bs-unlink" data-id="${esc(b.sku)}">Ayır</button></div></div>`).join('')}
     <p class="muted small" style="margin:0">Aynı ürünün farklı ilanları (ör. Trendyol'daki 1'li ve 2'li paket, Shopify'daki ilan) tek ürüne bağlanınca hepsi bu stoktan düşer.</p></div>`;
 }
 // Silinmiş ürüne ait satış: mevcut ürüne bağla ya da ürünü maliyetiyle geri getir
@@ -5815,11 +5816,12 @@ document.addEventListener('click', async e => {
       try { await api('/api/kpaddr/save', {id: o.id, name: `${f.firstName} ${f.lastName}`.trim(), phone: f.phone, city: il != null ? TR_IL[il] : f.province, district: d || f.city, address: f.address1}); delete K.edit[id]; K.at = 0; toast(`#${o.id} adresi kaydedildi.`); kpaLoad(true); } catch (err) { toast(errText(err), true); }
       K.busy = null; render(); break; }
     case 'bs-sync': bsLoad(true); render(); break;
+    case 'bs-unlink': { if (!(await confirmBox(`Beş Site ürünü (${esc(id)}) bu üründen ayrılsın mı? Yeni Beş Site siparişleri stoktan düşmez.`, 'Ayır', true))) break; try { const r = await api('/api/bs/map', {sku: id, key: ''}); if (S.bsa) S.bsa.map = r.map; if (S.sheet) { S.sheet.listings = null; S.sheet.listingsFor = null; } toast('Ayrıldı.'); renderSheet(false); } catch (err) { toast(errText(err), true); } break; }
     case 'bs-map': case 'bs-unmap': { const Mp = S.bsm || {}, p = (Mp.products || [])[Number(id)]; if (!p) break; let key = '';
       if (act === 'bs-map') { const v = String(($('#bsm-' + id) || {}).value || '').trim(), hit = productsArr().find(x => `${x.code || x.sku || ''} · ${x.name}` === v); if (!hit) { toast('Listeden bir Backstage ürünü seç.', true); break; } key = hit.id;
         if (!(await confirmBox(`<b>${esc(p.name)}</b> → <b>${esc(hit.name)}</b><br><br><span class="small">Bu andan sonra gelen ${esc(p.name)} siparişleri bu ürünün stoğundan düşer.</span>`, 'Eşle'))) break; }
       else if (!(await confirmBox(`${esc(p.name)} eşlemesi kaldırılsın mı? Yeni siparişler stoktan düşmez.`, 'Kaldır', true))) break;
-      try { const r = await api('/api/bs/map', {sku: p.sku, key}); if (S.bsa) S.bsa.map = r.map; toast(key ? 'Eşlendi.' : 'Eşleme kaldırıldı.'); render(); } catch (err) { toast(errText(err), true); } break; }
+      try { const r = await api('/api/bs/map', {sku: p.sku, key, name: p.name}); if (S.bsa) S.bsa.map = r.map; toast(key ? 'Eşlendi.' : 'Eşleme kaldırıldı.'); render(); } catch (err) { toast(errText(err), true); } break; }
     case 'bs-ret': { let ac = null; try { ac = new (window.AudioContext || window.webkitAudioContext)(); ac.resume(); } catch (e) {} openSheet('retscan', {done: [], ac}); setTimeout(() => rsHandle('BS' + id, true), 60); break; }
     case 'bs-label': { try { const r = await api('/api/bs/ships', {ids: String(id).split(',').map(Number)}); if (!r.ships.length) { toast('Etiket bulunamadı (Beş Site panelinden verilmiş olabilir).', true); break; } await suratPrint(r.ships); } catch (err) { toast(errText(err), true); } break; }
     case 'bs-ship': { const B = S.bsa || {}, bulk = id === 'bulk', L = (B.list || []).filter(o => bulk ? bsStage(o) === 'pending' : String(o.id) === id); if (!L.length || B.shipBusy) break;
