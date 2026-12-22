@@ -3952,6 +3952,12 @@ async function api(req, env, path, ctx) {
   if (path === '/api/kpaddr/list') { // Kristal Bardak: kargolanmamış siparişler (adres düzeltme 2. ekran)
     if (!env.KDB) return bad('Kristal Bardak veritabanı bağlı değil.');
     const { results } = await env.KDB.prepare(`SELECT id, created_at, channel, customer_name, phone, city, district, address, note, qty_elmas, qty_kristal, amount_tl, status, free_reason FROM orders WHERE status IN ('yeni','hazirlaniyor') ORDER BY id DESC LIMIT 300`).all();
+    const cnt = {}; for (const r of ((await env.KDB.prepare(`SELECT status, COUNT(*) n FROM orders WHERE status IN ('kargoda','iade_yolda') OR (status IN ('teslim','iade_depoda') AND status_date >= ?) GROUP BY status`).bind(kpAdd(kpToday(), -30)).all()).results || [])) cnt[r.status] = r.n;
+    return json({ ok: true, orders: results || [], cnt }); }
+  if (path === '/api/kpaddr/sent') { // Kristal Bardak: yolda / teslim / iade (salt okuma)
+    if (!env.KDB) return bad('Kristal Bardak veritabanı bağlı değil.');
+    const st = ['kargoda', 'teslim', 'iade_yolda', 'iade_depoda'].includes(body.status) ? body.status : 'kargoda', old = st === 'teslim' || st === 'iade_depoda';
+    const { results } = await env.KDB.prepare(`SELECT id, created_at, channel, customer_name, phone, city, district, qty_elmas, qty_kristal, amount_tl, status, status_date, tracking_no, sr_fee, sr_teslim, sr_sube_at, free_reason FROM orders WHERE status=?1 ${old ? 'AND status_date >= ?2' : ''} ORDER BY status_date DESC, id DESC LIMIT 400`).bind(...(old ? [st, kpAdd(kpToday(), -30)] : [st])).all();
     return json({ ok: true, orders: results || [] }); }
   if (path === '/api/kpaddr/save') { // adres düzeltmesi Kristal Bardak veritabanına yazılır (sadece kargolanmamış sipariş)
     if (!env.KDB) return bad('Kristal Bardak veritabanı bağlı değil.');
