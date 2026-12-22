@@ -1904,6 +1904,28 @@ function kbDayOf(x) { // Sürat/Backstage tarihlerini İstanbul gününe çeviri
   if (/T\d{2}:/.test(v)) { const t = Date.parse(v); return Number.isFinite(t) ? trDay(t) : null; }
   m = /^(\d{4}-\d{2}-\d{2})/.exec(v); return m ? m[1] : null;
 }
+/* Reklam ajansı için (Kristal Bardak veritabanından, Backstage kâr modeliyle): GET /api/export/kristal/<KRISTAL_EXPORT_KEY>[?from=&to=]; varsayılan son 60 gün. Kişisel veri yok. */
+async function kpExport(req, env, url) {
+  const H = { 'x-robots-tag': 'noindex', 'cache-control': 'no-store' }, J = (o, st = 200) => new Response(JSON.stringify(o), { status: st, headers: { ...H, 'content-type': 'application/json; charset=utf-8' } });
+  let given = ''; try { given = decodeURIComponent(url.pathname.slice('/api/export/kristal/'.length)); } catch (e) {}
+  if (!given || given.includes('/') || !(await kbKeyOk(env, given))) return new Response('Bulunamadı', { status: 404, headers: H });
+  if (req.method !== 'GET') return J({ error: 'method_not_allowed' }, 405); if (!env.KDB) return J({ error: 'db' }, 500);
+  const today = kpToday(), isD = (d) => /^\d{4}-\d{2}-\d{2}$/.test(d || '');
+  const to = url.searchParams.get('to') || today, from = url.searchParams.get('from') || kpAdd(to, -59);
+  if (!isD(from) || !isD(to)) return J({ error: 'date_format', hint: 'YYYY-MM-DD' }, 400); if (from > to) return J({ error: 'from_after_to' }, 400);
+  if ((Date.parse(to) - Date.parse(from)) / 86400000 + 1 > 366) return J({ error: 'range_too_long', max_days: 366 }, 400);
+  const P = await kpProfit(env, from, to, false), s = await kpSettings(env);
+  const O = (await env.KDB.prepare('SELECT id,created_at,order_date,channel,status,pack_1,pack_2,pack_6,qty_elmas,qty_kristal,amount_tl,sr_fee,sr_desi,sr_ifee,free_reason FROM orders WHERE order_date BETWEEN ?1 AND ?2 ORDER BY created_at').bind(from, to).all()).results || [];
+  const DUR = { yeni: 'hazırlanıyor', hazirlaniyor: 'hazırlanıyor', kargoda: 'kargoda', teslim: 'teslim', iade_yolda: 'kapıda red', iade_depoda: 'iade', iptal: 'iptal' };
+  const pack = (o) => [[6, o.pack_6], [2, o.pack_2], [1, o.pack_1]].filter(x => x[1] > 0).map(([n, c]) => c > 1 ? `${c}x${n}` : String(n)).join('+') || null;
+  const model = (o) => o.qty_elmas > 0 && o.qty_kristal > 0 ? 'Karışık' : o.qty_elmas > 0 ? 'Elmas' : 'Kristal';
+  const orders = O.map(o => { const e = kpEcon(o, s); return { tarih: String(o.created_at || o.order_date || '').slice(0, 16), kanal: o.channel === 'whatsapp' ? 'whatsapp' : 'site', model: model(o), elmas_adet: o.qty_elmas || 0, kristal_adet: o.qty_kristal || 0, paket: pack(o), tutar_tl: kpR2(o.amount_tl), durum: DUR[o.status] || o.status, ucretsiz_gonderim: kpFree(o) ? 'evet' : 'hayır', tahmini_kar_tl: e ? e.net : 0 }; });
+  const pk = {}; for (const o of O) { if (o.status === 'iptal' || kpFree(o)) continue; const d = pk[o.order_date] = pk[o.order_date] || { p1: 0, p2: 0, p6: 0 }; d.p1 += o.pack_1 || 0; d.p2 += o.pack_2 || 0; d.p6 += o.pack_6 || 0; }
+  const daily = Object.entries(P.days).map(([d, b]) => ({ tarih: d, siparis: b.orders, paket_1li: (pk[d] || {}).p1 || 0, paket_2li: (pk[d] || {}).p2 || 0, paket_6li: (pk[d] || {}).p6 || 0, ciro_tl: b.revenue, iptal: b.cancelled, iade: b.returned, teslim: b.delivered, kapida_red: b.returning, ucretsiz_gonderim: b.free_n, reklam_tl: b.ads, net_kar_tl: b.profit }));
+  return J({ marka: 'Kristal Bardak', para_birimi: 'TRY', saat_dilimi: 'Europe/Istanbul', from, to, olusturma: new Date(Date.now() + 3 * 3600000).toISOString().slice(0, 16).replace('T', ' '),
+    notlar: { gunler: 'Günler sipariş tarihine göredir. siparis, ciro ve paket sayıları iptal ve ücretsiz (kırık/eksik telafi) gönderimleri içermez.', durum: "hazırlanıyor = kargoya verilmedi; kargoda; teslim; kapıda red = teslim alınmadı, iade dönüş yolunda; iade = iade depoya ulaştı; iptal.", kar: 'Kâr Backstage modeliyle: satış − bardak − paketleme − kargo (+kapıda ödeme ücreti); iade depoya ulaşınca satış 0, gidiş + dönüş kargosu zarar. net_kar_tl günlük reklam, giderler, sabit giderler ve fireyi de düşer; tahmini_kar_tl yalnız sipariş kârıdır. Kargo ücreti Sürat faturası gelmeden tahminidir. Tutarlar KDV dahil.' },
+    daily, orders });
+}
 async function kbExport(env, url) {
   const today = trDay(Date.now()), D = (d) => /^\d{4}-\d{2}-\d{2}$/.test(d || '') && Number.isFinite(Date.parse(d + 'T00:00:00+03:00')) ? d : null;
   let to = D(url.searchParams.get('to')) || today, from = D(url.searchParams.get('from'));
@@ -6390,7 +6412,8 @@ export default {
         ctx.waitUntil((async () => { await sleep(1500); try { const r = await syncShopifyOrders(env, { pages: 1 }); await setSetting(env, 'sh_hook_at', iso() + ' · ' + (r ? r.orders + ' sipariş' : '')); } catch (e) { await setSetting(env, 'sh_err', iso() + ' · ' + String(e.message || e).slice(0, 200)); } })());
         return new Response('ok');
       }
-      if (path === '/robots.txt') return new Response('User-agent: *\nDisallow: /\n', { status: 200, headers: { 'content-type': 'text/plain' } });
+      if (path === '/robots.txt') return new Response('User-agent: *\nAllow: /api/export/kristal/\nDisallow: /\n', { status: 200, headers: { 'content-type': 'text/plain' } });
+      if (path.startsWith('/api/export/kristal/')) return kpExport(req, env, url); // reklam ajansı: salt okuma, gizli anahtarlı, kişisel veri yok
       if (path === '/api/kp/order') return kpApiOrder(req, env); // kristalbardak.com (Google Apps Script) → Kristal Bardak siparişi (Kristal Panel'in /api/order'ı ile aynı biçim)
       if (path === '/api/kristal-bardak/order') { if (true) return json({ ok: false, hata: 'yetkisiz' }, 401); /* 401: Apps Script tekrar denemez */ // 24.11.2026: Kristal Bardak siparişleri artık Backstage'e alınmıyor
         if (req.method !== 'POST') return json({ ok: false, hata: 'POST kullanılmalı' }, 405);
