@@ -468,6 +468,14 @@ async function kpImportShips(env) {
   return n;
 }
 // Site siparişi: Kristal Panel /api/order ile aynı alanlar ve kurallar; anahtar KP_ORDER_KEY (x-api-key ya da Bearer)
+/* ---------- Beş Site (eristemakinasi.com WooCommerce, arkadaşın paneli yerinde kalır): REST API ---------- */
+const WC_BASE = 'https://eristemakinasi.com/wp-json/wc/v3';
+async function wcApi(env, path, opt = {}) {
+  if (!env.WC_KEY || !env.WC_SECRET) return { ok: false, error: 'WC_KEY/WC_SECRET tanımlı değil' };
+  const r = await fetch(WC_BASE + path, { method: opt.method || 'GET', headers: { authorization: 'Basic ' + btoa(env.WC_KEY + ':' + env.WC_SECRET), 'content-type': 'application/json', 'user-agent': 'LilyaBackstage/1.0' }, body: opt.body ? JSON.stringify(opt.body) : undefined });
+  const t = await r.text(); let d = null; try { d = JSON.parse(t); } catch (e) {}
+  return { ok: r.ok, status: r.status, total: r.headers.get('x-wp-total'), data: d, text: d ? undefined : t.slice(0, 400) };
+}
 async function kpApiOrder(req, env) {
   const H = { 'access-control-allow-origin': '*', 'access-control-allow-headers': 'content-type, x-api-key, authorization', 'access-control-allow-methods': 'POST, OPTIONS' }, J = (o, st = 200) => new Response(JSON.stringify(o), { status: st, headers: { ...H, 'content-type': 'application/json; charset=utf-8' } });
   if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: H }); if (req.method !== 'POST') return J({ ok: false, error: 'method' }, 405);
@@ -3137,7 +3145,7 @@ const P_DEPO = new Set(['/api/sync', '/api/products/lookup', '/api/products/scan
   '/api/shorder/create', '/api/shorder/products']);
 const P_DEPO_CONN = new Set(['/api/settings', '/api/export', '/api/restore', '/api/ingest/orders', '/api/ingest/products', '/api/shopify/push', '/api/shopify/products', '/api/shopify/sync', '/api/shopify/pause',
   '/api/bk/status', '/api/bk/sample', '/api/bk/sync', '/api/surat/mode', '/api/surat/settings', '/api/surat/diag', '/api/surat/probe', '/api/surat/schema', '/api/surat/trackdiag', '/api/finance/sync', '/api/trendyol/products-now', '/api/desi/set', '/api/audit/start', '/api/audit/fix']); // Bağlantılar & yedek (depoya kapalı)
-const P_DEPO_NO = new Set(['/api/home', '/api/kp/owner', '/api/kbpanel', '/api/kbp/profit', '/api/kbp/adsync', '/api/profit', '/api/reports', '/api/reports/products', '/api/reports/rebuild', '/api/orders/prof', '/api/orders/profdet', '/api/pricing', '/api/costs', '/api/costs/reset', '/api/ads', '/api/retcargo/analysis', '/api/undcargo/analysis', '/api/desi/status']);
+const P_DEPO_NO = new Set(['/api/home', '/api/bs/raw', '/api/kp/owner', '/api/kbpanel', '/api/kbp/profit', '/api/kbp/adsync', '/api/profit', '/api/reports', '/api/reports/products', '/api/reports/rebuild', '/api/orders/prof', '/api/orders/profdet', '/api/pricing', '/api/costs', '/api/costs/reset', '/api/ads', '/api/retcargo/analysis', '/api/undcargo/analysis', '/api/desi/status']);
 const P_READ = new Set(['/api/home', '/api/kbpanel', '/api/kbp/profit', '/api/profit', '/api/orders/page', '/api/orders/get', '/api/orders/customer', '/api/orders/search', '/api/orders/prof', '/api/orders/profdet', '/api/reports', '/api/reports/products',
   '/api/pay/list', '/api/cari/list', '/api/cari/get', '/api/cari/merges', '/api/cari/imports', '/api/qna/list', '/api/shaddr/list', '/api/shaddr/transit', '/api/shaddr/shipped', '/api/srret/list',
   '/api/surat/status', '/api/shopify/status', '/api/products/listings', '/api/products/pending', '/api/products/merges', '/api/products/scan-index', '/api/products/lookup', '/api/pricing', '/api/audit',
@@ -4053,6 +4061,9 @@ async function api(req, env, path, ctx) {
     const st = env.KDB.prepare(`SELECT id, created_at, channel, customer_name, phone, city, district, qty_elmas, qty_kristal, amount_tl, status, status_date, tracking_no, bk_id, bk_status, sr_fee, sr_teslim, sr_sube_at, free_reason FROM orders WHERE ${W[k]}${qs} ORDER BY ${k === 'subede' ? 'COALESCE(sr_sube_at, created_at), id' : 'id DESC'} LIMIT 150`);
     const { results } = await (term ? st.bind('%' + term + '%', term.replace(/^#/, '')) : st).all();
     return json({ ok: true, orders: results || [] }); }
+  if (path === '/api/bs/raw') { // Beş Site (WooCommerce) bağlantı denemesi: son siparişler ham hâliyle (salt okuma)
+    const r = await wcApi(env, '/orders?per_page=' + Math.min(20, Math.max(1, Number(body.n) || 3)) + (body.status ? '&status=' + encodeURIComponent(body.status) : ''));
+    const st = body.statuses ? await wcApi(env, '/reports/orders/totals') : null; return json({ ...r, statuses: st && st.data }); }
   if (path === '/api/kp/prices') { if (!env.KDB) return bad('Kristal Bardak veritabanı bağlı değil.'); const x = await kpSettings(env); return json({ ok: true, p: { k1: x.price_1, k2: x.price_2, k6: x.price_6, e1: x.price_e1, e2: x.price_e2, e6: x.price_e6 } }); }
   if (path === '/api/kp/new') { // Kristal Bardak elle sipariş (WhatsApp / site): Kristal Panel'deki "Yeni sipariş" ile aynı kurallar
     if (!env.KDB) return bad('Kristal Bardak veritabanı bağlı değil.');
