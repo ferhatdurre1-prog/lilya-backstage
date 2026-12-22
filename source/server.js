@@ -330,24 +330,78 @@ async function init0(env) {
   }
   READY = true;
 }
+/* ---------- Kristal Bardak: kâr Backstage'de hesaplanır (veri Kristal Bardak veritabanında: KDB) ----------
+   Model Kristal Panel'deki ile birebir (o da Backstage modelinin kopyası): kâr sipariş gününe yazılır, iptal sayılmaz;
+   iade depoya ulaşınca satış ve ürün 0, gidiş + iade fark kargosu zarar; paketleme kalır. Reklam, giderler, sabit giderler ve kırık ziyanı günün toplamından düşer. */
+const KP_SET = { price_1: 500, price_2: 800, price_6: 1500, price_e1: 600, price_e2: 1000, price_e6: 2000, glass_cost: 125, pack_cost: 2, pack_order: 4, cargo_base: 102, post_tax_pct: 2.35, glasses_per_parcel: 12, cod_base: 30, cod_threshold: 1000, cod_step: 100, cod_step_fee: 1.5, return_pct: 50, low_stock: 20 };
+const KP_FREE = { kirik: 'Kırık', eksik: 'Eksik' }, kpFree = (o) => !!(o && KP_FREE[o.free_reason]);
+const kpR2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+const kpAdd = (d, n) => new Date(Date.parse(d + 'T00:00:00Z') + n * 86400000).toISOString().slice(0, 10);
+const kpToday = () => new Date(Date.now() + 3 * 3600000).toISOString().slice(0, 10);
+const kpG = (o) => ((o.qty_elmas || 0) + (o.qty_kristal || 0)) || ((o.pack_1 || 0) + 2 * (o.pack_2 || 0) + 6 * (o.pack_6 || 0));
+const kpFark = (d) => (d <= 5 ? 53.74 : d <= 10 ? 75.23 : d <= 15 ? 87.5 : 100);
+const kpDesi = (o) => (o.sr_desi > 0 ? o.sr_desi : Math.ceil(kpG(o) * 5 / 3));
+const kpTariff = (d, s) => kpR2((d <= 5 ? s.cargo_base : d <= 10 ? 144 : d <= 15 ? 168 : 192) * (1 + s.post_tax_pct / 100));
+const kpCod = (amount, s) => { const over = Math.max(0, amount - s.cod_threshold); return kpR2((s.cod_base + Math.ceil(over / Math.max(1, s.cod_step)) * s.cod_step_fee) * (1 + s.post_tax_pct / 100)); };
+function kpEcon(o, s) {
+  if (!o || o.status === 'iptal') return null;
+  const g = kpG(o), real = o.sr_fee > 0, go = real ? kpR2(o.sr_fee) : kpR2(kpTariff(kpDesi(o), s) + (kpFree(o) ? 0 : kpCod(o.amount_tl, s)));
+  const e = { g, real, free: kpFree(o), sale: 0, product: 0, pack: kpR2(s.pack_order + g * s.pack_cost), cargo: 0, ret: 0 };
+  if (o.status === 'iade_depoda') e.ret = kpR2(go + (o.sr_ifee > 0 ? o.sr_ifee : kpFark(kpDesi(o))));
+  else { e.sale = kpR2(o.amount_tl); e.product = kpR2(g * s.glass_cost); e.cargo = go; }
+  e.net = kpR2(e.sale - e.product - e.pack - e.cargo - e.ret); return e;
+}
+const kpBucket = () => ({ orders: 0, glasses: 0, revenue: 0, delivered: 0, pending: 0, in_transit: 0, returning: 0, returned: 0, cancelled: 0, real: 0, sale: 0, product: 0, pack: 0, cargo: 0, ret: 0, order_profit: 0, free_n: 0, free: 0, ads: 0, expense: 0, recurring: 0, waste: 0, income: 0, profit: 0 });
+function kpAddOrder(b, o, s) {
+  if (o.status === 'iptal') { b.cancelled++; return; }
+  const e = kpEcon(o, s);
+  if (e.free) { b.free_n++; b.free -= e.net; b.order_profit += e.net; b.profit += e.net; return; }
+  b.orders++; b.glasses += e.g; b.revenue += o.amount_tl || 0;
+  if (o.status === 'teslim') b.delivered++; else if (o.status === 'kargoda') b.in_transit++; else if (o.status === 'iade_yolda') b.returning++; else if (o.status === 'iade_depoda') b.returned++; else b.pending++;
+  if (e.real) b.real++; b.sale += e.sale; b.product += e.product; b.pack += e.pack; b.cargo += e.cargo; b.ret += e.ret; b.order_profit += e.net; b.profit += e.net;
+}
+async function kpSettings(env) { const s = { ...KP_SET }; const { results } = await env.KDB.prepare('SELECT k,v FROM settings').all(); for (const r of results || []) s[r.k] = Number(r.v); return s; }
+// from–to (Türkiye günü, dahil): toplam, günlük ve sipariş sipariş kâr
+async function kpProfit(env, from, to, withOrders) {
+  if (!env.KDB) throw new Error('Kristal Bardak veritabanı bağlı değil.');
+  const s = await kpSettings(env), q = async (sql, ...a) => (await env.KDB.prepare(sql).bind(...a).all()).results || [];
+  const [orders, ads, fire, exps, recs] = await Promise.all([
+    q(`SELECT id,created_at,order_date,customer_name,channel,status,status_date,pack_1,pack_2,pack_6,qty_elmas,qty_kristal,amount_tl,sr_fee,sr_desi,sr_ifee,free_reason FROM orders WHERE order_date BETWEEN ? AND ? ORDER BY id DESC`, from, to),
+    q('SELECT date,amount_tl FROM ad_spend WHERE date BETWEEN ? AND ?', from, to),
+    q("SELECT substr(ts,1,10) d, -SUM(qty) q FROM stock_moves WHERE kind='fire' AND substr(ts,1,10) BETWEEN ? AND ? GROUP BY substr(ts,1,10)", from, to),
+    q('SELECT day,amount,kind FROM expenses WHERE day BETWEEN ? AND ?', from, to),
+    q('SELECT amount,kind,start_day,end_day FROM recurring WHERE start_day<=? AND (end_day IS NULL OR end_day>=?)', to, from)]);
+  const total = kpBucket(), days = {}; for (let d = from; d <= to; d = kpAdd(d, 1)) days[d] = kpBucket();
+  for (const o of orders) { kpAddOrder(total, o, s); if (days[o.order_date]) kpAddOrder(days[o.order_date], o, s); }
+  const put = (d, k, amt, sg) => { amt = Number(amt) || 0; total[k] += amt; total.profit += sg * amt; if (days[d]) { days[d][k] += amt; days[d].profit += sg * amt; } };
+  for (const a of ads) put(a.date, 'ads', a.amount_tl, -1);
+  for (const w of fire) put(w.d, 'waste', kpR2((w.q || 0) * s.glass_cost), -1);
+  for (const x of exps) put(x.day, x.kind === 'gelir' ? 'income' : 'expense', x.amount, x.kind === 'gelir' ? 1 : -1);
+  const today = kpToday();
+  for (const r of recs) { const a = r.start_day > from ? r.start_day : from; let b = r.end_day && r.end_day < to ? r.end_day : to; if (b > today) b = today; for (let d = a; d <= b; d = kpAdd(d, 1)) put(d, r.kind === 'gelir' ? 'income' : 'recurring', r.amount, r.kind === 'gelir' ? 1 : -1); }
+  const fin = (b) => { for (const k in b) b[k] = kpR2(b[k]); b.margin = b.revenue ? kpR2(b.profit / b.revenue * 100) : null; return b; };
+  fin(total); for (const d in days) fin(days[d]);
+  const out = { from, to, total, days, s: { glass_cost: s.glass_cost, low_stock: s.low_stock } };
+  if (withOrders) out.orders = orders.map(o => { const e = kpEcon(o, s); return { id: o.id, date: o.order_date, name: o.customer_name || '', channel: o.channel, status: o.status, amount: o.amount_tl, elmas: o.qty_elmas || 0, kristal: o.qty_kristal || 0, free: o.free_reason || null, real: !!(e && e.real), e: e && { sale: e.sale, product: e.product, pack: e.pack, cargo: e.cargo, ret: e.ret, net: e.net } }; });
+  return out;
+}
+async function kpStock(env) {
+  const mv = (await env.KDB.prepare('SELECT model, COALESCE(SUM(qty),0) q FROM stock_moves GROUP BY model').all()).results || [];
+  const sh = await env.KDB.prepare("SELECT COALESCE(SUM(qty_elmas),0) e, COALESCE(SUM(qty_kristal),0) k FROM orders WHERE status IN ('kargoda','teslim','iade_yolda')").first();
+  const rs = await env.KDB.prepare("SELECT COALESCE(SUM(qty_elmas),0) e, COALESCE(SUM(qty_kristal),0) k FROM orders WHERE status IN ('yeni','hazirlaniyor')").first();
+  const m = { elmas: 0, kristal: 0 }; for (const r of mv) if (r.model in m) m[r.model] = r.q;
+  return { free: { elmas: m.elmas - sh.e - rs.e, kristal: m.kristal - sh.k - rs.k }, pend: (await env.KDB.prepare("SELECT COUNT(*) n FROM orders WHERE status IN ('yeni','hazirlaniyor')").first()).n || 0 };
+}
 /* ---------- Kristal Bardak paneli (kristalbardak.xyz): ana ekran sayfası için özet ----------
    Panelin salt okunur dışa aktarmasından gelir (müşteri bilgisi yok); rakamlar panelin hesabıdır, Backstage yeniden hesaplamaz. Ana ekran açıkken dakikada bir yenilenir. */
-async function kbPanel(env, force) {
-  const S0 = await getSettings(env, ['kb_export_key', 'kbp_cache']); let C = null; try { C = JSON.parse(S0.kbp_cache || 'null'); } catch (e) {}
-  if (!S0.kb_export_key) return { ok: false, err: 'Kristal Panel bağlantı anahtarı girilmedi.' };
-  if (C && !force && Date.now() - C.at < 50000) return { ok: true, ...C };
-  const D = 86400000, tr = (ms) => new Date(ms + 3 * 3600000).toISOString().slice(0, 10), today = tr(Date.now()), ym = today.slice(0, 7);
-  const pmStart = new Date(Date.UTC(+ym.slice(0, 4), +ym.slice(5, 7) - 2, 1)).toISOString().slice(0, 10), d59 = tr(Date.now() - 59 * D), from = pmStart < d59 ? pmStart : d59;
+async function kbPanel(env, force) { // ana ekran: Backstage'in hesabı (KDB)
+  const today = kpToday(), ym = today.slice(0, 7), pmStart = new Date(Date.UTC(+ym.slice(0, 4), +ym.slice(5, 7) - 2, 1)).toISOString().slice(0, 10), d59 = kpAdd(today, -59), from = pmStart < d59 ? pmStart : d59;
   try {
-    const r = await fetch(`https://kristalbardak.xyz/api/export/kristal/${encodeURIComponent(S0.kb_export_key)}?from=${from}&to=${today}`, { headers: { accept: 'application/json' } });
-    if (!r.ok) throw new Error(r.status === 404 ? 'Anahtar kabul edilmedi' : 'Kristal Panel ' + r.status);
-    const j = await r.json(), all = (j.daily || []).filter(x => x.channel === 'all');
-    const sum = (f, t2) => { const o = { revenue: 0, profit: 0, n: 0 }; for (const x of all) if (x.date >= f && x.date <= t2) { o.revenue += +x.revenue_tl || 0; o.profit += +x.net_profit_tl || 0; o.n += +x.orders || 0; } o.margin = o.revenue ? o.profit / o.revenue * 100 : null; return o; };
-    const y = tr(Date.now() - D), dom = +today.slice(8, 10), pmEnd = (() => { const last = new Date(Date.UTC(+ym.slice(0, 4), +ym.slice(5, 7) - 1, 0)).getUTCDate(); return pmStart.slice(0, 8) + String(Math.min(dom, last)).padStart(2, '0'); })();
-    const out = { at: Date.now(), today: sum(today, today), ys: sum(y, y), month: sum(ym + '-01', today), pm: sum(pmStart, pmEnd), d30: sum(tr(Date.now() - 29 * D), today), p30: sum(tr(Date.now() - 59 * D), tr(Date.now() - 30 * D)),
-      pend: (j.orders || []).filter(o => ['yeni', 'hazirlaniyor'].includes(o.status)).length, stock: j.stock || null, low: j.low_stock ?? null };
-    await setSetting(env, 'kbp_cache', JSON.stringify(out)); return { ok: true, ...out };
-  } catch (e) { if (C) return { ok: true, ...C, stale: true, err: String(e.message || e) }; return { ok: false, err: String(e.message || e) }; }
+    const P = await kpProfit(env, from, today, false), st = await kpStock(env);
+    const sum = (f, t) => { const o = { revenue: 0, profit: 0, n: 0 }; for (const d in P.days) if (d >= f && d <= t) { o.revenue += P.days[d].revenue; o.profit += P.days[d].profit; o.n += P.days[d].orders; } o.revenue = kpR2(o.revenue); o.profit = kpR2(o.profit); o.margin = o.revenue ? o.profit / o.revenue * 100 : null; return o; };
+    const dom = +today.slice(8, 10), last = new Date(Date.UTC(+ym.slice(0, 4), +ym.slice(5, 7) - 1, 0)).getUTCDate(), pmEnd = pmStart.slice(0, 8) + String(Math.min(dom, last)).padStart(2, '0');
+    return { ok: true, at: Date.now(), today: sum(today, today), ys: sum(kpAdd(today, -1), kpAdd(today, -1)), month: sum(ym + '-01', today), pm: sum(pmStart, pmEnd), d30: sum(kpAdd(today, -29), today), p30: sum(kpAdd(today, -59), kpAdd(today, -30)), pend: st.pend, stock: { free: st.free }, low: P.s.low_stock };
+  } catch (e) { return { ok: false, err: String(e.message || e) }; }
 }
 async function getSetting(env, k) { const r = await env.DB.prepare('SELECT v FROM settings WHERE k=?1').bind(k).first(); return r ? r.v : null; }
 async function getSettings(env, keys) { const out = {}; const { results } = await env.DB.prepare(`SELECT k,v FROM settings WHERE k IN (${keys.map((_, i) => '?' + (i + 1)).join(',')})`).bind(...keys).all(); for (const r of results) out[r.k] = r.v; return out; }
@@ -2950,8 +3004,8 @@ const P_DEPO = new Set(['/api/sync', '/api/products/lookup', '/api/products/scan
   '/api/shorder/create', '/api/shorder/products']);
 const P_DEPO_CONN = new Set(['/api/settings', '/api/export', '/api/restore', '/api/ingest/orders', '/api/ingest/products', '/api/shopify/push', '/api/shopify/products', '/api/shopify/sync', '/api/shopify/pause',
   '/api/bk/status', '/api/bk/sample', '/api/bk/sync', '/api/surat/mode', '/api/surat/settings', '/api/surat/diag', '/api/surat/probe', '/api/surat/schema', '/api/surat/trackdiag', '/api/finance/sync', '/api/trendyol/products-now', '/api/desi/set', '/api/audit/start', '/api/audit/fix']); // Bağlantılar & yedek (depoya kapalı)
-const P_DEPO_NO = new Set(['/api/home', '/api/kbpanel', '/api/profit', '/api/reports', '/api/reports/products', '/api/reports/rebuild', '/api/orders/prof', '/api/orders/profdet', '/api/pricing', '/api/costs', '/api/costs/reset', '/api/ads', '/api/retcargo/analysis', '/api/undcargo/analysis', '/api/desi/status']);
-const P_READ = new Set(['/api/home', '/api/kbpanel', '/api/profit', '/api/orders/page', '/api/orders/get', '/api/orders/customer', '/api/orders/search', '/api/orders/prof', '/api/orders/profdet', '/api/reports', '/api/reports/products',
+const P_DEPO_NO = new Set(['/api/home', '/api/kbpanel', '/api/kbp/profit', '/api/profit', '/api/reports', '/api/reports/products', '/api/reports/rebuild', '/api/orders/prof', '/api/orders/profdet', '/api/pricing', '/api/costs', '/api/costs/reset', '/api/ads', '/api/retcargo/analysis', '/api/undcargo/analysis', '/api/desi/status']);
+const P_READ = new Set(['/api/home', '/api/kbpanel', '/api/kbp/profit', '/api/profit', '/api/orders/page', '/api/orders/get', '/api/orders/customer', '/api/orders/search', '/api/orders/prof', '/api/orders/profdet', '/api/reports', '/api/reports/products',
   '/api/pay/list', '/api/cari/list', '/api/cari/get', '/api/cari/merges', '/api/cari/imports', '/api/qna/list', '/api/shaddr/list', '/api/shaddr/transit', '/api/shaddr/shipped', '/api/srret/list',
   '/api/surat/status', '/api/shopify/status', '/api/products/listings', '/api/products/pending', '/api/products/merges', '/api/products/scan-index', '/api/products/lookup', '/api/pricing', '/api/audit',
   '/api/tycari/recon', '/api/srcari/summary', '/api/srcari/ko', '/api/srcari/recon', '/api/paytr/status', '/api/paytr/recon', '/api/bk/status', '/api/inspect/list', '/api/labels/pending', '/api/outlists/list',
@@ -3849,6 +3903,8 @@ async function api(req, env, path, ctx) {
   if (path === '/api/qna/sync') { try { const r = await syncTrendyolQna(env); try { r.hist = await syncQnaHistory(env, 2); } catch (e) {} return json(r); } catch (e) { return bad(e.message || String(e)); } }
   if (path === '/api/home') return json(await homeData(env, ctx, !!body.force));
   if (path === '/api/kbpanel') return json(await kbPanel(env, !!body.force));
+  if (path === '/api/kbp/profit') { const f = String(body.from || ''), t = String(body.to || ''); if (!/^\d{4}-\d{2}-\d{2}$/.test(f) || !/^\d{4}-\d{2}-\d{2}$/.test(t) || f > t) return bad('Tarih aralığı geçersiz.');
+    try { return json({ ok: true, ...(await kpProfit(env, f, t, true)) }); } catch (e) { return bad(String(e.message || e)); } }
   if (path === '/api/weather') { try { return json(await weatherData(req, body)); } catch (e) { return json({ temp: null }); } }
   if (path === '/api/market') { try { return json(await marketData(env)); } catch (e) { return json({ at: Date.now(), items: [] }); } }
   if (method !== 'POST' && path !== '/api/export') return bad('Yöntem desteklenmiyor', 405);

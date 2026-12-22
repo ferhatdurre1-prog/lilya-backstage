@@ -558,7 +558,7 @@ const ICONS = {
 };
 const TABS = [['home','Ana ekran'],['stock','Stoklar'],['buy','Sipariş ver'],['cari','Cariler'],['orders','Siparişler'],['addr','Adres düzeltme'],['returns','İadeler'],['questions','Sorular'],['value','Stok değeri'],['pay','Ödemelerim'],['profit','Kâr'],['reports','Raporlar'],['moves','Hareketler']];
 /* Kullanıcı rolleri: yönetici her şey; depo = kâr ile ilgili ekranlar ve alış fiyatları hariç her şey; izle = her şeyi görür, değiştiremez */
-const ROLE = () => (S.me && S.me.role) || 'admin', isAdmin = () => ROLE() === 'admin', DEPO_NO = ['home','profit','reports','value','pay','cari'];
+const ROLE = () => (S.me && S.me.role) || 'admin', isAdmin = () => ROLE() === 'admin', DEPO_NO = ['home','kbprofit','profit','reports','value','pay','cari'];
 const tabOk = (id) => ROLE() !== 'depo' || !DEPO_NO.includes(id); /* depo: kâr ile ilgili ekranlar kapalı */
 const ROLE_NAMES = {admin: 'Yönetici', depo: 'Depo', izle: 'Sadece görüntüleme'};
 const NAV_MAIN = ['stock','value','orders','pay','profit']; // alt çubukta görünenler; diğerleri sol menüde
@@ -940,7 +940,7 @@ function render(){
   $('#bnav').innerHTML = NAV.map(([id, label]) => `<button data-act="tab" data-id="${id}" ${S.tab===id?'aria-current="page"':''}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[id]}</svg>${TAB_SHORT[id]||label}${counts[id]?`<span class="dot">${counts[id]}</span>`:''}</button>`).join('');
   const a = document.activeElement, aid = a && a.id, sel = a && typeof a.selectionStart === 'number' ? [a.selectionStart, a.selectionEnd] : null;
   const v = $('#view');
-  const bn = banners(); v.innerHTML = (S.tab === 'home' && bn ? `<div class="h-ban">${bn}</div>` : bn) + ({home:viewHome, stock:viewStock, orders:viewOrders, returns:viewReturns, value:viewValue, profit:viewProfit, moves:viewMoves, reports:viewReports, questions:viewQuestions, addr:viewAddr, buy:viewBuy, cari:viewCari, pay:viewPay}[S.tab])();
+  const bn = banners(); v.innerHTML = (S.tab === 'home' && bn ? `<div class="h-ban">${bn}</div>` : bn) + ({home:viewHome, kbprofit:viewKbProfit, stock:viewStock, orders:viewOrders, returns:viewReturns, value:viewValue, profit:viewProfit, moves:viewMoves, reports:viewReports, questions:viewQuestions, addr:viewAddr, buy:viewBuy, cari:viewCari, pay:viewPay}[S.tab])();
   enhanceTables(v); if (S.tab === 'cari') wkSync(); renderAlerts();
   if (aid) { const el = document.getElementById(aid); if (el && v.contains(el) && el !== document.activeElement) { el.focus(); if (sel && el.setSelectionRange) try { el.setSelectionRange(sel[0], sel[1]); } catch(e){} } }
   renderSync();
@@ -2325,6 +2325,28 @@ function repChart(rows, gran){
 /* ============ Ana ekran ============ */
 // Ana ekran sayfaları (sırayla kaydırılır); yeni mağaza eklemek için buraya satır eklenir
 const HK_PAGES = [['trendyol', 'Trendyol', 'hk-ty'], ['shopify', 'Shopify', 'hk-sh'], ['kristal', 'Kristal Bardak', 'hk-kb'], ['all', 'Toplam', 'hk-all']];
+/* ============ Kristal Bardak kâr (Backstage'de hesaplanır) ============ */
+const KP_ST = {yeni: 'Yeni', hazirlaniyor: 'Hazırlanıyor', kargoda: 'Kargoda', teslim: 'Teslim edildi', iade_yolda: 'İadeye dönüyor', iade_depoda: 'Depoya ulaştı', iptal: 'İptal'};
+function kpRange(per){ const t = todayTR(), add = (d, n) => new Date(Date.parse(d + 'T00:00:00Z') + n * 86400000).toISOString().slice(0, 10);
+  if (per === 'yesterday') return [add(t, -1), add(t, -1)]; if (per === 'month') return [t.slice(0, 8) + '01', t]; if (per === 'd30') return [add(t, -29), t];
+  if (per === 'pm') { const y = +t.slice(0, 4), m = +t.slice(5, 7), f = new Date(Date.UTC(y, m - 2, 1)).toISOString().slice(0, 10), e = new Date(Date.UTC(y, m - 1, 0)).toISOString().slice(0, 10); return [f, e]; }
+  return [t, t]; }
+function kpLoad(force){ const K = S.kbpr = S.kbpr || {per: 'today'}; const [f, t] = kpRange(K.per), key = f + '|' + t; if (K.loading || (!force && K.key === key && K.data && Date.now() - K.at < 60000)) return;
+  K.loading = true; api('/api/kbp/profit', {from: f, to: t}).then(r => { Object.assign(K, {data: r, key, at: Date.now(), err: '', loading: false}); if (S.tab === 'kbprofit') render(); }).catch(e => { Object.assign(K, {err: errText(e), loading: false}); if (S.tab === 'kbprofit') render(); }); }
+function viewKbProfit(){ const K = S.kbpr = S.kbpr || {per: 'today'}; kpLoad(false); const D = K.data && K.key === kpRange(K.per).join('|') ? K.data : null;
+  const money = (n) => tlS(Number(n) || 0), col = (n) => (n < 0 ? 'color:var(--bad)' : 'color:var(--good)');
+  let h = `<div class="spread" style="margin:2px 0 12px"><div><h2 class="sec" style="color:var(--kb)">Kristal Bardak · Kâr</h2><p class="lead small" style="margin:0">Backstage'de hesaplanır. Model Lilya ile aynı: kâr sipariş gününe yazılır, iade depoya ulaşınca satış silinir ve kargo zarar olur.</p></div><button class="btn sm ghost" data-act="tab" data-id="home">‹ Ana ekran</button></div>
+    <div class="chips" style="margin-bottom:12px">${[['today', 'Bugün'], ['yesterday', 'Dün'], ['month', 'Bu ay'], ['d30', 'Son 30 gün'], ['pm', 'Geçen ay']].map(([v, t]) => `<button class="chip" data-act="kp-per" data-id="${v}" aria-pressed="${K.per === v}">${t}</button>`).join('')}</div>`;
+  if (K.err && !D) return h + `<div class="banner bad"><div>${esc(K.err)}</div></div>`;
+  if (!D) return h + loading();
+  const T = D.total;
+  h += `<div class="home-grid" style="margin-bottom:12px">${[['Net kâr', money(T.profit), col(T.profit)], ['Ciro', money(T.revenue), ''], ['Kâr %', T.margin == null ? '—' : '%' + String(T.margin).replace('.', ','), col(T.profit)], ['Sipariş', fmtN(T.orders) + (T.cancelled ? ` <span class="small muted">+${fmtN(T.cancelled)} iptal</span>` : ''), '']].map(([k, v, c]) => `<div class="kpi"><div class="hd"><div class="k">${k}</div></div><div class="v" style="${c}">${v}</div></div>`).join('')}</div>`;
+  const rows = [['Satış', T.sale, 0], ['Ürün maliyeti', T.product, 1], ['Paketleme', T.pack, 1], ['Kargo', T.cargo, 1], ['İade kargosu', T.ret, 1], ['Telafi gönderimi (kırık/eksik)', T.free, 1], ['Reklam', T.ads, 1], ['Giderler', T.expense, 1], ['Sabit giderler', T.recurring, 1], ['Kusurlu / ziyan', T.waste, 1], ['Gelirler', T.income, 0]].filter((x, i) => i === 0 || x[1]);
+  h += `<div class="card" style="gap:6px;margin-bottom:12px"><h3 style="margin:0 0 4px">Kâr dökümü</h3>${rows.map(([l, v, neg]) => `<div class="spread small"><span>${neg ? '− ' : ''}${l}</span><span><b>${money(v)}</b>${T.sale ? ` <span class="muted">%${String(Math.round(v / T.sale * 1000) / 10).replace('.', ',')}</span>` : ''}</span></div>`).join('')}<div class="spread" style="border-top:1px solid var(--line);padding-top:6px"><b>= Net kâr</b><b style="${col(T.profit)}">${money(T.profit)}</b></div>
+    <div class="small muted">${fmtN(T.delivered)} teslim · ${fmtN(T.in_transit)} kargoda · ${fmtN(T.pending)} hazırlanıyor · ${fmtN(T.returning)} iadeye dönüyor · ${fmtN(T.returned)} depoya ulaştı${T.orders ? ` · ${fmtN(T.real)}/${fmtN(T.orders)} siparişte Sürat gerçek ücreti var, diğerlerinde kargo tahmini` : ''}</div></div>`;
+  const L = D.orders || [];
+  h += `<div class="card" style="gap:0"><h3 style="margin:0 0 8px">Siparişler (${fmtN(L.length)})</h3>${L.length ? L.map(o => `<div class="spread" style="border-top:1px solid var(--line);padding:8px 0;gap:8px"><div style="min-width:0"><b class="mono">#${esc(String(o.id))}</b> ${esc(o.name)}<div class="small muted">${esc(cDay(o.date))} · ${o.elmas ? fmtN(o.elmas) + ' Elmas ' : ''}${o.kristal ? fmtN(o.kristal) + ' Kristal ' : ''}· ${esc(o.channel === 'whatsapp' ? 'WhatsApp' : 'Site')} · ${esc(KP_ST[o.status] || o.status)}${o.free ? ' · telafi gönderimi' : ''}${o.e && !o.real && o.status !== 'iptal' ? ' · kargo tahmini' : ''}</div>${o.e ? `<div class="small muted">satış ${money(o.e.sale)} − ürün ${money(o.e.product)} − paket ${money(o.e.pack)} − kargo ${money(o.e.cargo)}${o.e.ret ? ' − iade kargo ' + money(o.e.ret) : ''}</div>` : ''}</div><div style="text-align:right;white-space:nowrap"><div class="small">${money(o.amount)}</div>${o.e ? `<b style="${col(o.e.net)}">${money(o.e.net)}</b>` : '<span class="small muted">iptal</span>'}</div></div>`).join('') : '<p class="muted small">Bu dönemde sipariş yok.</p>'}</div>`;
+  return h; }
 // Kristal Bardak paneli özeti (ana ekran açıkken dakikada bir; Kristal sayfasına geçince hemen)
 function kbpLoad(force){ const K = S.kbp; if (ROLE() === 'depo' || (K && K.loading) || (!force && K && Date.now() - (K.at || 0) < 60000)) return;
   S.kbp = {...(K || {}), loading: true}; api('/api/kbpanel', force ? {force: true} : {}).then(r => { S.kbp = {...r, at: Date.now()}; if (S.tab === 'home') render(); }).catch(e => { S.kbp = {ok: false, err: errText(e), at: Date.now()}; }); }
@@ -2400,7 +2422,7 @@ function viewHome(){
   const hp = homePg(), nw2 = (S.sync.trendyol || {}).newOrders || {}, A1 = [];
   if (hp === 'trendyol' || hp === 'all') A1.push(act('Aksiyon bekleyen iade', pendN, 'ret-tab', 'action', false, true), act('Cevap bekleyen soru', (S.sync.trendyol || {}).qnaWaiting || 0, 'tab', 'questions', true, true));
   if (hp === 'shopify') { const w = addrProb(); A1.push(act('Sürat sorunlu adres', w, 'tab', 'addr', true, true), act('Sürat takip no bekleyen', nw2.srWait || 0, 'tab', 'addr', !!nw2.srStuck, !!nw2.srStuck)); }
-  if (hp === 'kristal') { const K = S.kbp && S.kbp.ok ? S.kbp : null; A1.push(act('Hazırlanacak sipariş', K ? K.pend || 0 : 0, 'kbp-open', '', true, true)); }
+  if (hp === 'kristal') { const K = S.kbp && S.kbp.ok ? S.kbp : null; A1.push(act('Hazırlanacak sipariş', K ? K.pend || 0 : 0, 'kbp-panel', '', true, true)); }
   if (hp !== 'shopify' && hp !== 'kristal') A1.push(act('Tükenen ürün', ps.filter(p => p.qty <= 0 && !p.mto && !p.hideOut).length, 'home-stock', 'zero', true, true), act('Stoğu azalan', low, 'home-stock', 'low'));
   h += `<div class="card h-act"><h3 style="margin:0">Aksiyonlar</h3>${conn}<div class="act-grid">${A1.join('')}</div></div>`;
   // Kısayollar: sık kullanılan işlemler
@@ -5607,7 +5629,9 @@ document.addEventListener('click', async e => {
     case 'ret-shape': openSheet('ret-shape'); break;
     case 'hk-eye': hkHidden(!hkHidden()); render(); break;
     case 'hk-pg': homePg(id); if (id === 'kristal' || id === 'all') kbpLoad(true); render(); break;
-    case 'kbp-open': window.open('https://kristalbardak.xyz', '_blank', 'noopener'); break;
+    case 'kbp-open': { const per = String(id || '').split('|')[0]; S.kbpr = {...(S.kbpr || {}), per: ['month', 'd30', 'yesterday', 'pm'].includes(per) ? per : 'today'}; setTab('kbprofit'); break; }
+    case 'kbp-panel': window.open('https://kristalbardak.xyz', '_blank', 'noopener'); break;
+    case 'kp-per': S.kbpr = {...(S.kbpr || {}), per: id}; kpLoad(true); render(); break;
     case 'labels': openSheet('labels', {sel: new Set()}); break;
     case 'pt-link': await ptLink(id, 'match', b.dataset.no); break;
     case 'pt-linkin': { const v = String((document.getElementById(b.dataset.in) || {}).value || '').replace(/\D/g, ''); if (!v) { toast('Sipariş numarasını yaz.', true); break; } await ptLink(id, 'match', v); break; }

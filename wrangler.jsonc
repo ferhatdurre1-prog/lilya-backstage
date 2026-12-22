@@ -6,7 +6,8 @@
   "workers_dev": true,
   "routes": [{ "pattern": "lilyahomebackstage.com.tr", "custom_domain": true }],
   "d1_databases": [
-    { "binding": "DB", "database_name": "lilya-backstage" }
+    { "binding": "DB", "database_name": "lilya-backstage" },
+    { "binding": "KDB", "database_name": "kristal-db", "database_id": "aa259f56-6469-4963-8d47-7ebb029b5a56" } // Kristal Bardak verisi (kâr Backstage'de hesaplanır)
   ],
   "triggers": { "crons": ["* * * * *", "*/1 * * * *"] },
   "services": [{ "binding": "SELF", "service": "lilya-backstage" }],
