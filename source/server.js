@@ -4016,7 +4016,7 @@ async function api(req, env, path, ctx) {
     return json({ ok: true, orders: results || [] }); }
   if (path === '/api/kp/ships') { // etiket için Sürat gönderileri (sipariş başına son gönderi)
     const ids = (Array.isArray(body.ids) ? body.ids : []).map(Number).filter(x => x > 0).slice(0, 200); if (!ids.length) return json({ ok: true, ships: [] });
-    const rows = await selectIn(env, `SELECT * FROM sr_ship WHERE COALESCE(mode,'') <> 'manual'`, 'gid', ids.map(kpGid)), last = new Map(); for (const r of rows.sort((x, y) => String(x.at).localeCompare(String(y.at)))) last.set(r.gid, r);
+    const rows = (await selectIn(env, 'SELECT * FROM sr_ship', 'gid', ids.map(kpGid))).filter(r => r.mode !== 'manual'), last = new Map(); for (const r of rows.sort((x, y) => String(x.at).localeCompare(String(y.at)))) last.set(r.gid, r);
     return json({ ok: true, ships: [...last.values()].map(r => ({ ...r, addr: JSON.parse(r.addr || '{}'), lines: JSON.parse(r.lines || '[]') })) }); }
   if (path === '/api/kp/owner') { // geçiş: Kristal Bardak kargosu Backstage'e alınır; panelin yoldaki gönderileri Backstage takibine aktarılır
     if (!env.KDB) return bad('Kristal Bardak veritabanı bağlı değil.'); let imported = 0;
