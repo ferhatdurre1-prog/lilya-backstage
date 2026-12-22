@@ -1941,12 +1941,17 @@ function kbShAddr(d) {
   return { firstName: w.join(' '), lastName: last, company: '', address1: d.adres || '', address2: '', city: d.ilce || '', province: d.il || '', provinceCode: '', zip: '', countryCode: 'TR', country: 'Turkey', phone: t.length === 10 ? '+90' + t : '' };
 }
 function kbItems(d) { return [['elmas', 'Kristal Bardak - Elmas'], ['kristal', 'Kristal Bardak - Kristal']].filter(([k]) => d[k] > 0).map(([k, n]) => ({ k, n, q: d[k] })); }
-async function kbAddrRows(env, term) { // adres düzeltme listesi: iptal edilmemiş, takip no'su gelmemiş (gönderilmemiş) Kristal Bardak siparişleri
-  const { results } = await env.DB.prepare(`SELECT * FROM kb_orders k WHERE COALESCE(test,0)=0 AND cancelled_at IS NULL AND at > ?1 AND NOT EXISTS (SELECT 1 FROM sr_ship s WHERE s.gid = 'kb:' || k.no AND s.fulfilled_at IS NOT NULL) ORDER BY at DESC LIMIT 200`).bind(iso(Date.now() - 45 * 86400000)).all();
-  const q = String(term || '').toLocaleLowerCase('tr-TR').replace(/^#/, '');
-  return results.map(x => { const d = JSON.parse(x.data || '{}'); return { kb: true, gid: kbGid(x.no), name: x.no, createdAt: x.at, cancelled: false, fulfill: 'UNFULFILLED', note: [d.not, 'Site no: ' + x.src].filter(Boolean).join(' · '), email: '', phone: '',
-    total: Number(x.tutar) || 0, onay: d.onay || null, items: kbItems(d).map(i => `${i.q}× ${i.n}`), addr: kbShAddr(d), cod: { tip: 1, amt: Number(x.tutar) || 0, gw: 'Kapıda nakit (Kristal Bardak)' } }; })
-    .filter(o => !q || o.name.toLowerCase().includes(q) || String(x2s(o.addr)).toLocaleLowerCase('tr-TR').includes(q));
+async function kbAddrRows(env, term) { // Adres düzeltme → Kristal Bardak: kargolanmamış (ve Sürat'ın henüz okutmadığı) Kristal Bardak siparişleri (Kristal Bardak veritabanı)
+  if (!env.KDB) return [];
+  const { results } = await env.KDB.prepare(`SELECT id, created_at, channel, customer_name, phone, city, district, address, note, qty_elmas, qty_kristal, amount_tl, status, free_reason, pay_type FROM orders
+    WHERE status IN ('yeni','hazirlaniyor') OR (status='kargoda' AND COALESCE(bk_status,'')='Gönderi kaydı açıldı') ORDER BY id DESC LIMIT 400`).all();
+  const q = String(term || '').toLocaleLowerCase('tr-TR').replace(/^#/, '').replace(/^kb/i, '');
+  return (results || []).map(x => { const d = { ad: x.customer_name, telefon: x.phone, il: x.city, ilce: x.district, adres: x.address };
+    const it = [x.qty_elmas ? `${x.qty_elmas}× Kristal Bardak - Elmas` : '', x.qty_kristal ? `${x.qty_kristal}× Kristal Bardak - Kristal` : ''].filter(Boolean);
+    return { kb: true, kp: x.id, gid: kpGid(x.id), name: 'KB' + x.id, createdAt: new Date(Date.parse(String(x.created_at).replace(' ', 'T') + '+03:00') || Date.now()).toISOString(), cancelled: false, fulfill: 'UNFULFILLED',
+      note: [x.note, x.channel === 'whatsapp' ? 'WhatsApp siparişi' : '', x.free_reason ? 'Telafi gönderimi (ücretsiz, gönderici ödemeli)' : ''].filter(Boolean).join(' · '), email: '', phone: '',
+      total: x.free_reason ? 0 : Number(x.amount_tl) || 0, onay: 1, items: it, addr: kbShAddr(d), cod: x.free_reason ? { tip: 0, amt: 0, gw: 'Telafi (gönderici ödemeli)' } : { tip: x.pay_type === 'kart' ? 2 : 1, amt: Number(x.amount_tl) || 0, gw: x.pay_type === 'kart' ? 'Kapıda kart (Kristal Bardak)' : 'Kapıda nakit (Kristal Bardak)' } }; })
+    .filter(o => !q || String(o.kp).includes(q) || String(x2s(o.addr)).toLocaleLowerCase('tr-TR').includes(q));
 }
 const x2s = (a) => `${a.firstName} ${a.lastName} ${a.phone}`;
 async function kbIngest(env, no, at, d, cancelled) {
@@ -5425,6 +5430,8 @@ ${catalog}` });
     let cancelled = 0; for (const x of rows) { try { const r = await srCancelRest(await srCreds(env, x.acct || ''), x.ref); if (r.ok) cancelled++; replies.push({ ref: x.ref, ok: r.ok, msg: r.msg }); if (!r.ok) warn.push(`${x.ref}: ${r.msg}`); } catch (e) { const m = String(e.message || e).slice(0, 200); replies.push({ ref: x.ref, ok: false, msg: m }); warn.push(`${x.ref}: ${m}`); } }
     if (replies.length) await setSetting(env, 'sr_cancel_last', JSON.stringify({ at: iso(), gid, replies }).slice(0, 2000)); // son iptal cevabı (teşhis için)
     await env.DB.prepare('DELETE FROM sr_ship WHERE gid=?1').bind(gid).run();
+    { const kid = kpIdOf(gid); if (kid && env.KDB) { const ko = await env.KDB.prepare('SELECT status FROM orders WHERE id=?1').bind(kid).first(); if (ko && ko.status === 'kargoda') { const ts = new Date(Date.now() + 3 * 3600000).toISOString().slice(0, 19).replace('T', ' ');
+      await env.KDB.batch([env.KDB.prepare(`UPDATE orders SET status='hazirlaniyor', status_date=?2, bk_id=NULL, bk_status=NULL, tracking_no='' WHERE id=?1`).bind(kid, ts.slice(0, 10)), env.KDB.prepare('INSERT INTO order_log(order_id, ts, from_status, to_status) VALUES(?1,?2,?3,?4)').bind(kid, ts, 'kargoda', 'hazirlaniyor')]); } } }
     return json({ ok: true, cancelled, warn, replies, sent: rows.length });
   }
   // ---------- Yeni Shopify siparişi (elle) ----------
@@ -5467,7 +5474,8 @@ ${catalog}` });
     // Varsayılan: Excel ile (Sürat eKargo → Gönderi Girişi Excel). Web servis yalnız sr_mode=api ise kullanılır.
     const cr = await srCreds(env), apiMode = (await getSetting(env, 'sr_mode')) === 'api' && cr.user && cr.pass;
     const gid = String(body.gid || ''); if (!shOrKbGid(gid)) return bad('Sipariş bulunamadı.'); const kb = kbIsGid(gid), kpId = kpIdOf(gid); if (kb && !kpId) return bad('Eski Kristal Bardak kayıtları Backstage\'den gönderilmiyor.');
-    let kpO = null; if (kpId) { if ((await kpOwner(env)) !== 'backstage') return bad('Geçiş yapılmadı: Kristal Bardak barkodu şimdilik Kristal Panel\'den basılıyor.');
+    let kpO = null; if (kpId) { const g0 = await env.KDB.prepare('SELECT qty_elmas, qty_kristal FROM orders WHERE id=?1').bind(kpId).first(); if (g0) { body.adet = Math.max(1, Math.ceil(((g0.qty_elmas || 0) + (g0.qty_kristal || 0)) / 12)); body.desi = '5'; } }
+    if (kpId) { if ((await kpOwner(env)) !== 'backstage') return bad('Geçiş yapılmadı: Kristal Bardak barkodu şimdilik Kristal Panel\'den basılıyor.');
       kpO = await env.KDB.prepare('SELECT * FROM orders WHERE id=?1').bind(kpId).first(); if (!kpO) return bad('Sipariş bulunamadı.'); if (!['yeni', 'hazirlaniyor'].includes(kpO.status)) return bad('Bu sipariş zaten kargoya verilmiş ya da iptal edilmiş.'); }
     const c = await shCreds(env); if (!kb && !shConfigured(c)) return bad('Shopify bağlı değil.');
     const adet = Math.max(1, Math.min(50, parseInt(body.adet, 10) || 1)), desi = Math.max(0.5, Math.min(300, Number(String(body.desi || cr.desi).replace(',', '.')) || cr.desi));
@@ -5518,6 +5526,14 @@ ${catalog}` });
     let trk = null; if (res.barcode) { try { trk = await srTrackOne(env, { ref, gid, order_no: o.name, tracking: res.barcode, track_msg: 'Sürat barkodu', fulfilled_at: null }, cr, c); } catch (e) { trk = { err: String(e.message || e) }; } }
     return json({ ok: true, ship: { ref, gid, order_no: o.name, adet, desi, addr, lines: L, msg: res.msg, at: iso(), mode: apiMode ? 'api' : 'excel', tracking: res.barcode || null, renum: ref !== ref0 ? ref0 : null, fulfilled_at: trk && trk.fulfilled ? iso() : null, fulfill_err: trk && trk.err || null, total: Number(((o.totalPriceSet || {}).shopMoney || {}).amount) || 0 } });
   }
+  if (path === '/api/shaddr/save' && kpIdOf(body.gid)) { // Kristal Bardak: düzeltilen adres Kristal Bardak siparişine yazılır
+    const id = kpIdOf(body.gid), a = body.addr || {}, t = (v, n) => String(v == null ? '' : v).replace(/\s+/g, ' ').trim().slice(0, n);
+    const name = t(`${a.firstName || ''} ${a.lastName || ''}`, 80), ph = String(a.phone || '').replace(/\D/g, '').slice(-10), il = t(body.provinceName || a.province || '', 40), ilce = t(a.city, 60), adres = t([a.address1, a.address2].filter(Boolean).join(' '), 300);
+    if (!name) return bad('Ad soyad boş olamaz.'); if (!adres) return bad('Adres boş olamaz.'); if (!ilce) return bad('İlçe boş olamaz.'); if (ph && !/^5\d{9}$/.test(ph)) return bad('Telefon geçersiz.');
+    const r = await env.KDB.prepare(`UPDATE orders SET customer_name=?2, phone=?3, city=COALESCE(NULLIF(?4,''), city), district=?5, address=?6 WHERE id=?1 AND status IN ('yeni','hazirlaniyor')`).bind(id, name, ph ? '0' + ph : '', il, ilce, adres).run();
+    if (!r.meta || !r.meta.changes) return bad('Sipariş bulunamadı ya da kargoya verilmiş.');
+    const x = await env.KDB.prepare('SELECT customer_name, phone, city, district, address FROM orders WHERE id=?1').bind(id).first();
+    return json({ ok: true, addr: kbShAddr({ ad: x.customer_name, telefon: x.phone, il: x.city, ilce: x.district, adres: x.address }) }); }
   if (path === '/api/shaddr/save' && kbIsGid(body.gid)) { // Kristal Bardak: düzeltilen adres sadece Backstage'e kaydedilir
     const no = String(body.gid).slice(3), x = await env.DB.prepare('SELECT * FROM kb_orders WHERE no=?1').bind(no).first(); if (!x) return bad('Sipariş bulunamadı.');
     const a = body.addr || {}, F = ['firstName', 'lastName', 'company', 'address1', 'address2', 'city', 'provinceCode', 'zip', 'countryCode', 'phone'], A = {};
