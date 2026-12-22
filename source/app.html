@@ -473,6 +473,10 @@ body[data-tab="home"] #view{height:100%;display:grid;grid-template-columns:minma
 body[data-tab="home"] #view>*{margin:0!important;min-height:0}
 body[data-tab="home"] #view>.h-ban{grid-column:1/-1;grid-row:1}
 body[data-tab="home"] #view>.hk-grid{grid-column:1;grid-row:2;grid-template-columns:96px repeat(3,minmax(0,1fr));grid-template-rows:auto repeat(4,minmax(0,1fr));height:100%}
+body[data-tab="home"] #view>.hk-wrap{grid-column:1;grid-row:2;display:flex;flex-direction:column;min-height:0}
+body[data-tab="home"] .hk-wrap .hk-swipe{flex:1;display:flex;flex-direction:column;min-height:0}
+body[data-tab="home"] .hk-wrap .hk-grid{flex:1;min-height:0;margin-bottom:8px;grid-template-columns:120px repeat(3,minmax(0,1fr));grid-template-rows:auto repeat(3,minmax(0,1fr))}
+body[data-tab="home"] .hk-wrap .hk-dots{margin:0}
 body[data-tab="home"] #view>.h-rec{grid-column:2;grid-row:2/5}
 body[data-tab="home"] #view>.h-act{grid-column:1;grid-row:3}
 body[data-tab="home"] #view>.h-sc{grid-column:1;grid-row:4}
@@ -2363,11 +2367,11 @@ function viewHome(){
     const ga = key === 'all' ? 'home-go' : 'home-go2', gid = (per) => key === 'all' ? `${per}-products` : `${per}|${key}`;
     const line = (lbl, P, prev, per) => { const r = Number(P.revenue) || 0, p = Number(P.profit) || 0, m = P.margin != null ? P.margin : (r ? p / r * 100 : null);
       return `<div class="hk-row">${lbl}</div>${box('hk3', tk(r), 'ciro', 'color:var(--ink)', ga, gid(per), ar(r, prev.revenue))}${box('hk3', t0(p), 'kâr', prof(p), ga, gid(per), ar(p, prev.profit))}${HID ? box0('hk3', '%••', 'kâr yüzdesi', 'color:var(--ink-3)', ga, gid(per), '') : box0('hk3', mg(m), 'kâr yüzdesi', prof(p), ga, gid(per), '')}`; };
-    h += `<div class="hk-tabs" role="tablist">${PG.map(x => `<button type="button" class="hk-tab ${x[2]}" role="tab" data-act="hk-pg" data-id="${x[0]}" aria-selected="${x[0] === key}">${x[1]}</button>`).join('')}</div>
+    h += `<div class="hk-wrap"><div class="hk-tabs" role="tablist">${PG.map(x => `<button type="button" class="hk-tab ${x[2]}" role="tab" data-act="hk-pg" data-id="${x[0]}" aria-selected="${x[0] === key}">${x[1]}</button>`).join('')}</div>
       <div class="hk-swipe"><div class="hk-grid hk-grid3"><button type="button" class="hk-eye" data-act="hk-eye" aria-label="${HID ? 'Tutarları göster' : 'Tutarları gizle'}" title="${HID ? 'Tutarları göster' : 'Tutarları gizle'}" style="border:0;background:none;cursor:pointer;color:var(--ink-2);display:flex;align-items:center;justify-content:center;padding:6px"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>${HID ? '' : '<path d="M3 3l18 18"/>'}</svg></button><span class="hk-ch ${pg[2]}">Ciro</span><span class="hk-ch ${pg[2]}">Kâr</span><span class="hk-ch ${pg[2]}">Kâr %</span>
       ${line('Bugün', X.t, X.y, 'today')}${line('Bu ay', X.m, X.pm, 'month')}${line('Son 30 gün', X.d, X.p3, 'd30')}</div>
       <button type="button" class="hk-pend" data-act="orders-new">Bekleyen <b>${fmtN(pend)}</b> sipariş <span class="muted">· bugün ${fmtN(X.t.n || 0)} sipariş ${ar(X.t.n || 0, X.y.n || 0)}</span></button>
-      <div class="hk-dots">${PG.map(x => `<span${x[0] === key ? ' class="on"' : ''}></span>`).join('')}</div></div>` + homeRecent(key === 'all' ? '' : key);
+      <div class="hk-dots">${PG.map(x => `<span${x[0] === key ? ' class="on"' : ''}></span>`).join('')}</div></div></div>` + homeRecent(key === 'all' ? '' : key);
   } else if (S.home && S.home.err) h += `<div class="card"><b>Özet alınamadı</b><p class="muted small">${esc(S.home.err)}</p><button class="btn" data-act="home-retry">Tekrar dene</button></div>`;
   else h += `<div class="home-grid">${'<div class="kpi skel" style="height:96px;border-radius:14px"></div>'.repeat(4)}</div><p class="muted small" style="margin:-6px 0 14px">${S.home && S.home.perr ? 'Son hesaplama hatası: ' + esc(S.home.perr) : 'Bu ayın özeti hesaplanıyor…'}</p>`;
   // Dikkat gerektirenler (özet gelmeden de gösterilir)
