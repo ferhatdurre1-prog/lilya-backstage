@@ -1379,12 +1379,44 @@ function lblSetLines(lines){ const byCode = new Map(); for (const x of S.product
   const out = []; for (const l of lines) { out.push(l); const p = l.code && byCode.get(String(l.code)); if (!p || !p.set || !p.set.length || p.lblClosed) continue; /* 'Etikette içini açma' işaretli set (ör. Hediye) tek satır */
     for (const [k, n] of p.set) { const c = S.products.get(k); if (!c) continue; out.push({ name: '↳ ' + (c.name || c.sku || ''), code: c.code, qty: (Number(l.qty) || 1) * (Number(l.factor) || 1) * (Number(n) || 1), unit: null, image: c.image, sub: true }); } }
   return out; }
+/* Beş Site etiket logoları: her site için simge + ad (siyah-beyaz baskı) */
+const BS_LOGO = new Map(), BS_DOM = {'Erişte Makinası': 'eristemakinasi.com', 'Patates Dilimleyici': 'patatesezici.com', 'Basmalı Çırpıcı': 'basmalicirpici.com', 'Tava Tutucu': 'tavatutucu.com', 'Kollu Rende': 'kollurende.com'};
+function bsLogo(name){ if (!name) return null; if (BS_LOGO.has(name)) return BS_LOGO.get(name);
+  const W = 900, H = 352, cv = document.createElement('canvas'); cv.width = W; cv.height = H; const c = cv.getContext('2d');
+  c.fillStyle = '#fff'; c.fillRect(0, 0, W, H); const cx = 176, cy = 176;
+  c.fillStyle = '#000'; c.beginPath(); c.arc(cx, cy, 166, 0, Math.PI * 2); c.fill();
+  c.strokeStyle = '#fff'; c.fillStyle = '#fff'; c.lineWidth = 16; c.lineCap = 'round'; c.lineJoin = 'round';
+  const L = (pts) => { c.beginPath(); c.moveTo(pts[0], pts[1]); for (let i = 2; i < pts.length; i += 2) c.lineTo(pts[i], pts[i + 1]); c.stroke(); };
+  const n = trFold(name);
+  if (/eriste/.test(n)) { /* makarna makinesi: gövde, kol, çıkan erişteler */
+    c.strokeRect(86, 78, 150, 92); L([236, 124, 278, 124, 278, 80]); c.beginPath(); c.arc(278, 72, 12, 0, 7); c.fill();
+    for (let i = 0; i < 4; i++) { const x = 106 + i * 36; c.beginPath(); c.moveTo(x, 172); c.bezierCurveTo(x - 16, 205, x + 16, 230, x, 268); c.stroke(); } }
+  else if (/patates/.test(n)) { /* patates ve dilimler */
+    c.save(); c.translate(cx - 10, cy); c.rotate(-0.35); c.beginPath(); c.ellipse(0, 0, 104, 74, 0, 0, Math.PI * 2); c.stroke(); c.restore();
+    c.lineWidth = 10; for (const dx of [-40, 0, 40]) L([cx - 10 + dx + 18, cy - 70, cx - 10 + dx - 18, cy + 70]); c.lineWidth = 16;
+    for (const [x, y] of [[cx + 70, cy - 70], [cx + 96, cy - 44]]) { c.beginPath(); c.arc(x, y, 8, 0, 7); c.fill(); } }
+  else if (/cirpici/.test(n)) { /* basmalı çırpıcı: sap ve teller */
+    L([cx, 300, cx, 214]); c.lineWidth = 22; L([cx, 300, cx, 250]); c.lineWidth = 12;
+    for (const rx of [22, 46, 70]) { c.beginPath(); c.ellipse(cx, 126, rx, 90, 0, 0, Math.PI * 2); c.stroke(); } c.lineWidth = 16; }
+  else if (/tava/.test(n)) { /* tava ve sap, tutucu yay */
+    c.beginPath(); c.arc(cx - 26, cy + 14, 86, 0, Math.PI * 2); c.stroke(); c.lineWidth = 26; L([cx + 40, cy - 46, cx + 112, cy - 116]); c.lineWidth = 10;
+    c.beginPath(); for (let i = 0; i <= 40; i++) { const t = i / 40, x = cx - 100 + t * 150, y = cy + 116 + Math.sin(t * Math.PI * 5) * 10; i ? c.lineTo(x, y) : c.moveTo(x, y); } c.stroke(); c.lineWidth = 16; }
+  else { /* kollu rende: tambur, delikler, kol */
+    c.strokeRect(80, 104, 150, 132); for (let r = 0; r < 3; r++) for (let k = 0; k < 4; k++) { c.beginPath(); c.arc(106 + k * 33, 136 + r * 34, 7, 0, 7); c.fill(); }
+    L([230, 170, 282, 170, 282, 96]); c.beginPath(); c.arc(282, 86, 14, 0, 7); c.fill(); L([110, 236, 96, 290]); L([200, 236, 214, 290]); }
+  c.fillStyle = '#000'; c.textBaseline = 'alphabetic'; const words = name.split(' '), l1 = words[0], l2 = words.slice(1).join(' ');
+  const fit = (t, size, maxW) => { let sz = size; c.font = `700 ${sz}px Helvetica, Arial, sans-serif`; while (c.measureText(t).width > maxW && sz > 30) { sz -= 2; c.font = `700 ${sz}px Helvetica, Arial, sans-serif`; } return sz; };
+  const tx = 372, mw = W - tx - 12, s1 = fit(l1, 104, mw), s2 = l2 ? fit(l2, 104, mw) : 0, sz = Math.min(s1, s2 || s1);
+  c.font = `700 ${sz}px Helvetica, Arial, sans-serif`; if (l2) { c.fillText(l1, tx, 150); c.fillText(l2, tx, 150 + sz * 1.0); } else c.fillText(l1, tx, 200);
+  c.font = `400 34px Helvetica, Arial, sans-serif`; c.fillText(BS_DOM[name] || '', tx + 2, 330);
+  const im = new Image(); im.src = cv.toDataURL('image/png'); BS_LOGO.set(name, im); return im; }
 async function suratPrint(list){
   const w = 100, h = 150, per = 6; // Sürat etiketi 100×150: 1. sayfada en çok 4, sonrakilerde 6 ürün
   await run(async () => {
     await loadScript('https://cdnjs.cloudflare.com/ajax/libs/jsbarcode/3.11.6/JsBarcode.all.min.js');
     if (!LABEL_LOGO.complete) await new Promise(r => { LABEL_LOGO.onload = r; LABEL_LOGO.onerror = r; setTimeout(r, 2000); });
     if (!KB_LOGO.complete) await new Promise(r => { KB_LOGO.onload = r; KB_LOGO.onerror = r; setTimeout(r, 2000); });
+    for (const nm of new Set(list.map(sh => (sh.addr || {}).bs).filter(Boolean))) { const im = bsLogo(nm); if (im && !im.complete) await new Promise(r => { im.onload = r; im.onerror = r; setTimeout(r, 2000); }); }
     const urls = [...new Set(list.flatMap(sh => lblSetLines(sh.lines || []).map(l => l.image)).filter(u => u && !LBL_IMGS.has(u)))];
     await Promise.all(urls.map(u => new Promise(r => { const im = new Image(); im.onload = () => { LBL_IMGS.set(u, im); r(); }; im.onerror = () => r(); im.src = '/api/img?u=' + encodeURIComponent(u); setTimeout(r, 8000); })));
     const doc = new MiniPdf(w, h), mk = () => ({cv: null, c: doc.addPage()});
@@ -3891,7 +3923,7 @@ function drawLabelPages(p, W, H, sid, mk){
       if (p.tracking) { let sz = 3; const t = (p.codeLabel || 'Kargo Kampanya Kodu: ') + p.tracking; font(c, sz, false); while (c.measureText(t).width > bw && sz > 2.2) { sz -= 0.1; font(c, sz, false); } c.fillText(t, bx, yR); yR += mm(sz * 1.15); }
       // logo barkodla aynı dikey merkezde
       const lgW = bx - m - mm(4), lgH = lgW * 352 / 900, lgY = by + (bh - lgH) / 2;
-      if (p.bs) { let sz = 5.2; c.fillStyle = '#000'; font(c, sz, true); while (c.measureText(p.bs).width > lgW && sz > 3) { sz -= 0.2; font(c, sz, true); } c.fillText(p.bs, m, lgY + lgH / 2 + mm(sz * 0.35)); } /* Beş Site: site adı */ else if (p.kb && KB_LOGO.complete && KB_LOGO.naturalWidth) { const r = KB_LOGO.naturalWidth / KB_LOGO.naturalHeight, w2 = Math.min(lgW, lgH * 1.15 * r), h2 = w2 / r; c.drawImage(KB_LOGO, m, by + (bh - h2) / 2, w2, h2); } /* Kristal Bardak siparişi */ else if (LABEL_LOGO.complete && LABEL_LOGO.naturalWidth) c.drawImage(LABEL_LOGO, m, lgY, lgW, lgH); else if (!c.isPdf) drawLogo(c, m - mm(1), m - mm(1), mm(24));
+      const BL = p.bs ? bsLogo(p.bs) : null; if (BL && BL.complete && BL.naturalWidth) { const r = BL.naturalWidth / BL.naturalHeight, w2 = Math.min(lgW, lgH * 1.15 * r), h2 = w2 / r; c.drawImage(BL, m, by + (bh - h2) / 2, w2, h2); } /* Beş Site logosu */ else if (p.bs) { let sz = 5.2; c.fillStyle = '#000'; font(c, sz, true); while (c.measureText(p.bs).width > lgW && sz > 3) { sz -= 0.2; font(c, sz, true); } c.fillText(p.bs, m, lgY + lgH / 2 + mm(sz * 0.35)); } /* Beş Site: site adı */ else if (p.kb && KB_LOGO.complete && KB_LOGO.naturalWidth) { const r = KB_LOGO.naturalWidth / KB_LOGO.naturalHeight, w2 = Math.min(lgW, lgH * 1.15 * r), h2 = w2 / r; c.drawImage(KB_LOGO, m, by + (bh - h2) / 2, w2, h2); } /* Kristal Bardak siparişi */ else if (LABEL_LOGO.complete && LABEL_LOGO.naturalWidth) c.drawImage(LABEL_LOGO, m, lgY, lgW, lgH); else if (!c.isPdf) drawLogo(c, m - mm(1), m - mm(1), mm(24));
       // müşteri adı: logonun altında, çizginin hemen üstünde (kampanya kodu satırıyla aynı hizada biter)
       font(c, 2.8, false); const nl = wrapText(c, custName, bx - m - mm(3)), lh = mm(3.5);
       const ruleY = Math.max(yR, lgY + lgH + nl.length * lh) + mm(0.8);
