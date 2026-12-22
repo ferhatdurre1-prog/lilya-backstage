@@ -467,6 +467,40 @@ async function kpImportShips(env) {
   for (let i = 0; i < st.length; i += 80) await env.DB.batch(st.slice(i, i + 80));
   return n;
 }
+// Site siparişi: Kristal Panel /api/order ile aynı alanlar ve kurallar; anahtar KP_ORDER_KEY (x-api-key ya da Bearer)
+async function kpApiOrder(req, env) {
+  const H = { 'access-control-allow-origin': '*', 'access-control-allow-headers': 'content-type, x-api-key, authorization', 'access-control-allow-methods': 'POST, OPTIONS' }, J = (o, st = 200) => new Response(JSON.stringify(o), { status: st, headers: { ...H, 'content-type': 'application/json; charset=utf-8' } });
+  if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: H }); if (req.method !== 'POST') return J({ ok: false, error: 'method' }, 405);
+  const want = String(env.KP_ORDER_KEY || ''), got = req.headers.get('x-api-key') || (req.headers.get('authorization') || '').replace(/^Bearer\s+/i, '');
+  if (want.length < 24 || !got || (await hmac('cmp', got)) !== (await hmac('cmp', want))) return J({ ok: false, error: 'unauthorized' }, 401);
+  if (!env.KDB) return J({ ok: false, error: 'db' }, 500);
+  const raw = await req.text(); if (raw.length > 10000) return J({ ok: false, error: 'too_large' }, 413);
+  let b; try { b = JSON.parse(raw); } catch (e) { return J({ ok: false, error: 'bad_json' }, 400); } if (!b || typeof b !== 'object') return J({ ok: false, error: 'bad_json' }, 400);
+  if (b.website) return J({ ok: true, ignored: true }); // bot tuzağı
+  const pick = (a, c) => a != null ? a : c; b.name = pick(b.name, b.ad); b.phone = pick(b.phone, b.telefon); b.city = pick(b.city, b.il); b.district = pick(b.district, b.ilce); b.address = pick(b.address, b.adres); b.note = pick(b.note, b.not); b.pack = pick(b.pack, b.adet); b.amount = pick(b.amount, b.tutar);
+  const I = (v) => { const x = parseInt(v, 10); return Number.isFinite(x) ? x : 0; }, clip = (v, n) => String(v == null ? '' : v).replace(/\s+/g, ' ').trim().slice(0, n);
+  if (b.model != null && b.elmas == null && b.kristal == null) { const a = I(b.pack), m = String(b.model).toLocaleLowerCase('tr'); if (m === 'elmas') b.elmas = a; else if (m === 'kristal') b.kristal = a; else if (m.startsWith('kar')) { b.elmas = Math.ceil(a / 2); b.kristal = Math.floor(a / 2); } }
+  const ref = b.ref ? clip(b.ref, 80) : null;
+  if (ref) { const ex = await env.KDB.prepare('SELECT id FROM orders WHERE ext_ref=?1').bind(ref).first(); if (ex) return J({ ok: true, id: ex.id, duplicate: true }); }
+  let ph = String(b.phone || '').replace(/\D/g, ''); if (ph.length === 12 && ph.startsWith('90')) ph = '0' + ph.slice(2); if (ph.length === 10 && ph.startsWith('5')) ph = '0' + ph;
+  const o = { name: clip(b.name, 120), phone: ph.slice(0, 15), city: clip(b.city, 40), district: clip(b.district, 60), address: clip(b.address, 500), note: clip(b.note, 500), p1: I(b.pack_1), p2: I(b.pack_2), p6: I(b.pack_6), e: I(b.elmas), k: I(b.kristal) };
+  if ([1, 2, 6].includes(I(b.pack)) && !o.p1 && !o.p2 && !o.p6) o['p' + I(b.pack)] = Math.max(1, I(b.pack_qty) || 1);
+  for (const k of ['p1', 'p2', 'p6', 'e', 'k']) if (o[k] < 0 || o[k] > 100) return J({ ok: false, error: 'bad_qty' }, 400);
+  const g = o.p1 + 2 * o.p2 + 6 * o.p6; if (g < 1) return J({ ok: false, error: 'no_pack' }, 400); if (!o.e && !o.k) return J({ ok: false, error: 'no_model' }, 400);
+  if (!o.name || o.phone.length < 10) return J({ ok: false, error: 'missing_contact' }, 400);
+  const sx = await kpSettings(env), kk = o.p1 * sx.price_1 + o.p2 * sx.price_2 + o.p6 * sx.price_6, ee = o.p1 * sx.price_e1 + o.p2 * sx.price_e2 + o.p6 * sx.price_e6, qe = o.e, qk = o.k;
+  const amt = !qe ? kpR2(kk) : !qk ? kpR2(ee) : Math.round(kk * qk / (qe + qk) + ee * qe / (qe + qk));
+  const pt = String(b.odeme || b.odeme_tipi || b.payment || '').toLocaleLowerCase('tr'), pay = /kart|card|kredi/.test(pt) ? 'kart' : 'nakit', notes = [];
+  if (o.e + o.k !== g) notes.push(`DİKKAT: model adetleri (${o.e}+${o.k}) bardak sayısı (${g}) ile uyuşmuyor`);
+  const ca = Number(String(b.amount ?? '').replace(',', '.')); if (String(b.amount ?? '') !== '' && Number.isFinite(ca) && kpR2(ca) !== amt) notes.push(`Formdaki tutar: ${kpR2(ca)} TL`);
+  if (notes.length) o.note = [o.note, ...notes].filter(Boolean).join(' · ').slice(0, 500);
+  const now = new Date(Date.now() + 3 * 3600000).toISOString().slice(0, 19).replace('T', ' ');
+  try { const row = await env.KDB.prepare(`INSERT INTO orders(created_at,order_date,channel,customer_name,phone,city,district,address,pack_1,pack_2,pack_6,qty_elmas,qty_kristal,amount_tl,note,status,status_date,ext_ref,pay_type,free_reason,free_ref)
+      VALUES(?1,?2,'site',?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,'yeni',?1,?15,?16,NULL,NULL) RETURNING id`).bind(now, now.slice(0, 10), o.name, o.phone, o.city, o.district, o.address, o.p1, o.p2, o.p6, o.e, o.k, amt, o.note, ref, pay).first();
+    await env.KDB.prepare('INSERT INTO order_log(order_id,ts,from_status,to_status) VALUES(?1,?2,NULL,?3)').bind(row.id, now, 'yeni').run();
+    return J({ ok: true, id: row.id }, 201); }
+  catch (e) { if (ref) { const ex = await env.KDB.prepare('SELECT id FROM orders WHERE ext_ref=?1').bind(ref).first(); if (ex) return J({ ok: true, id: ex.id, duplicate: true }); } return J({ ok: false, error: 'server' }, 500); }
+}
 async function kpStock(env) {
   const mv = (await env.KDB.prepare('SELECT model, COALESCE(SUM(qty),0) q FROM stock_moves GROUP BY model').all()).results || [];
   const sh = await env.KDB.prepare("SELECT COALESCE(SUM(qty_elmas),0) e, COALESCE(SUM(qty_kristal),0) k FROM orders WHERE status IN ('kargoda','teslim','iade_yolda')").first();
@@ -6247,6 +6281,7 @@ export default {
         return new Response('ok');
       }
       if (path === '/robots.txt') return new Response('User-agent: *\nDisallow: /\n', { status: 200, headers: { 'content-type': 'text/plain' } });
+      if (path === '/api/kp/order') return kpApiOrder(req, env); // kristalbardak.com (Google Apps Script) → Kristal Bardak siparişi (Kristal Panel'in /api/order'ı ile aynı biçim)
       if (path === '/api/kristal-bardak/order') { if (true) return json({ ok: false, hata: 'yetkisiz' }, 401); /* 401: Apps Script tekrar denemez */ // 24.11.2026: Kristal Bardak siparişleri artık Backstage'e alınmıyor
         if (req.method !== 'POST') return json({ ok: false, hata: 'POST kullanılmalı' }, 405);
         const want = env.KB_WEBHOOK_SECRET, got = req.headers.get('x-kb-secret') || '';
