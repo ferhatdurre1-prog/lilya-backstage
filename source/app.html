@@ -340,6 +340,7 @@ table.t tfoot td{font-weight:600;background:var(--surface-2);border-top:1px soli
 .sheet-h h2{margin:0;font-family:var(--f-display);font-weight:800;font-size:20px;letter-spacing:-.02em;line-height:1.15;overflow-wrap:anywhere}
 .sheet-b{padding:16px 16px calc(28px + env(safe-area-inset-bottom,0px));display:grid;gap:18px}
 .hk-tabs{display:flex;gap:6px;margin:0 0 8px}.hk-tab{flex:1;border:1px solid var(--line);background:var(--surface);color:var(--ink-2);font-weight:700;font-size:14px;padding:8px 4px;border-radius:10px;cursor:pointer}
+.hk-tab.hk-bs[aria-selected="true"]{background:var(--tm-soft);color:var(--tm);border-color:var(--tm)}
 .hk-tab.hk-ty[aria-selected="true"]{background:var(--ty-soft);color:var(--ty);border-color:var(--ty)}.hk-tab.hk-sh[aria-selected="true"]{background:var(--sh-soft);color:var(--sh);border-color:var(--sh)}.hk-tab.hk-all[aria-selected="true"]{background:var(--violet-soft);color:var(--violet);border-color:var(--violet)}.hk-tab.hk-kb[aria-selected="true"]{background:var(--kb-soft);color:var(--kb);border-color:var(--kb)}
 .hk-swipe{touch-action:pan-y}.hk-pend{display:block;width:100%;text-align:left;border:1px solid var(--line);background:var(--surface);border-radius:10px;padding:8px 10px;font-size:13px;color:var(--ink-2);cursor:pointer;margin:0 0 6px}.hk-pend b{color:var(--orange)}.hk-pend .up{color:var(--good)}.hk-pend .dn{color:var(--bad)}
 .hk-dots{display:flex;justify-content:center;gap:6px;margin:0 0 10px}.hk-dots span{width:7px;height:7px;border-radius:50%;background:var(--line)}.hk-dots span.on{background:var(--ink-2)}
@@ -1192,7 +1193,9 @@ const addrLine = a => a ? [a.address1, a.address2, [a.city, a.province].filter(B
 const retDone = (x) => !!(x.live_teslim || x.teslim);
 const retHot = (x) => !x.in_at && (retDone(x) || /tumsan/.test(String((x.live_durum || '') + ' ' + (x.durum || '')).replace(/[İIı]/g, 'i').replace(/ü/g, 'u').replace(/Ü/g, 'u').toLowerCase()));
 /* Adres düzeltme: marka seçimi (Lilya Home = Shopify · Kristal Bardak = KB siparişleri); seçim cihazda hatırlanır */
-const adBrand = () => { if (!S.adBrand) { try { S.adBrand = localStorage.getItem('lb_adbrand') === 'kb' ? 'kb' : 'lh'; } catch (e) { S.adBrand = 'lh'; } } return S.adBrand; };
+const adBrand = () => { if (!S.adBrand) { try { const v = localStorage.getItem('lb_adbrand'); S.adBrand = v === 'kb' || v === 'bs' ? v : 'lh'; } catch (e) { S.adBrand = 'lh'; } } return S.adBrand; };
+const AD_BRANDS = [['lh', 'Shopify', 'hk-sh'], ['kb', 'Kristal Bardak', 'hk-kb'], ['bs', 'Beş Site', 'hk-bs']];
+const adBrandTabs = () => `<div class="hk-tabs ad-swipe" role="tablist" aria-label="Mağaza">${AD_BRANDS.map(([v, t, c]) => `<button type="button" class="hk-tab ${c}" role="tab" data-act="ad-brand" data-id="${v}" aria-selected="${adBrand() === v}">${t}</button>`).join('')}</div>`;
 const brOk = (isKb) => (adBrand() === 'kb') === !!isKb;
 const kbNo = (no) => /^KB/i.test(String(no || ''));
 const adOrd = (A) => ((A.data && A.data.orders) || []).filter(o => brOk(o.kb));
@@ -1207,7 +1210,8 @@ function retHtml(A){ if (!A.retList) { loadRet(); return loading(); }
 function viewAddr(){
   const A = aS(); if (!['bad', 'pending', 'done', 'printed', 'transit', 'delivered', 'iyol', 'iin', 'all'].includes(A.view)) A.view = 'bad'; /* açılışta Sürat sorunlu */ loadAddr(false); if (!S.surat) suratCard(); // otomatik gönderim durumu için
   const KBM = adBrand() === 'kb'; if (/^kp/.test(A.view)) A.view = 'bad'; /* Kristal Bardak da Shopify ile aynı aşamalardan geçer */
-  let h = `<div class="hk-tabs ad-swipe" role="tablist" aria-label="Mağaza">${[['lh', 'Shopify', 'hk-sh'], ['kb', 'Kristal Bardak', 'hk-kb']].map(([v, t, c]) => `<button type="button" class="hk-tab ${c}" role="tab" data-act="ad-brand" data-id="${v}" aria-selected="${adBrand() === v}">${t}</button>`).join('')}</div>
+  if (adBrand() === 'bs') return bsAddrHtml(A);
+  let h = `${adBrandTabs()}
   <div style="margin:2px 0 14px"><h2 class="sec"${KBM ? ' style="color:var(--kb)"' : ''}>${KBM ? 'Kristal Bardak · Adres düzeltme ve kargo' : 'Adres düzeltme'}</h2><p class="lead small">${KBM ? 'Kristal Bardak siparişleri: adres düzeltme, Sürat barkodu, etiket ve takip (kapıda ödeme carisi; telafi gönderimleri gönderici ödemeli).' : "Kargolanmamış bütün Shopify siparişlerinin teslimat adresleri. Hatalı görünenler işaretlenir; düzeltip kaydettiğinde adres doğrudan Shopify'da güncellenir."}</p></div>
   <div class="filters" style="margin-bottom:10px;flex-wrap:wrap;gap:8px"><div class="chips">${(() => { const cnt = {bad: 0, pending: 0, done: 0, printed: 0}; for (const o of adOrd(A)) { const t = adTab(A, o); if (t) cnt[t]++; } return [['bad', 'Sürat sorunlu'], ['pending', 'Sürat bekleyen'], ['done', 'Sürat kayıtlı'], ['printed', 'Sürat yazdırıldı'], ['transit', 'Sürat yolda'], ['delivered', 'Sürat teslim edildi'], ['iyol', 'İade dönüş yolunda'], ['iin', 'İade depoya ulaştı'], ['all', 'Tümü']].map(([v, t]) => { const R = retRows(A), KC = KBM && S.kpa && S.kpa.cnt; if (KBM) kpaLoad(false); const n = v === 'all' ? (KC ? KC.tumu || 0 : (shAllLoad(A, false), A.allS && A.allS.data ? A.allS.data.total : null)) : KC && v === 'delivered' ? KC.teslim || 0 : KC && v === 'iyol' ? KC.iade_yolda || 0 : KC && v === 'iin' ? KC.iade_depoda || 0 : v === 'transit' || v === 'delivered' ? (A.tr ? trRows(A, v).length : null) : v === 'iyol' ? (A.retList ? R.filter(x => !x.in_at).length : null) : v === 'iin' ? (A.retList ? R.filter(x => x.in_at).length : null) : (A.data ? cnt[v] : null), hot = v === 'iyol' ? R.filter(retHot).length : 0; return `<button class="chip${hot ? ' srhotchip' : ''}" data-act="ad-view" data-id="${v}" aria-pressed="${A.view === v}">${t}${n !== null ? ' · ' + fmtN(n) : ''}${hot ? ' · 🔔' + fmtN(hot) : ''}</button>`; }).join(''); })()}</div>
     <form id="f-adq" class="row" style="gap:6px;flex:1;min-width:220px"><input class="input" id="ad-q" placeholder="Sipariş no, takip no ya da müşteri adı" value="${esc(A.q)}" style="flex:1"><button class="btn sm" type="submit">Ara</button>${A.q ? '<button class="btn sm ghost" type="button" data-act="ad-clear">Temizle</button>' : ''}<button class="btn sm ghost" type="button" data-act="ad-sync">Yenile</button></form></div>`;
@@ -2381,6 +2385,38 @@ function kpSentHtml(st, keep, title){ const K = S.kps = S.kps || {}; const C = K
       <td class="small"><span class="pill ${o.status === 'teslim' ? 'p-good' : o.status === 'iptal' ? 'p-mute' : hot ? 'p-bad' : o.status === 'kargoda' ? 'p-brass' : 'p-warn'}">${esc(STL[o.status] || o.status)}${sube !== null ? ' · şubede ' + fmtN(sube) + ' gün' : ''} · ${esc(cDay(String(o.status === 'teslim' && o.sr_teslim ? o.sr_teslim : o.status_date || '').slice(0, 10)))}</span>${o.bk_status ? `<div class="muted">${esc(o.bk_status)}</div>` : ''}</td>
       <td class="r small">${o.free_reason ? 'telafi' : tlS(o.amount_tl)}${o.sr_fee ? `<div class="muted">kargo ${tlS(o.sr_fee)}</div>` : ''}${BS && o.status === 'kargoda' ? `<div style="margin-top:4px"><button class="btn sm" data-act="kp-labels" data-id="${o.id}">Etiket</button></div>` : ''}</td></tr>`; }
   return h + `</tbody></table></div>`; }
+/* ---------- Beş Site (WooCommerce, arkadaşın paneli yerinde): adres düzeltme sekmeleri ---------- */
+const BS_PANEL = 'https://eristemakinasi.com/wp-admin/admin.php?page=bs-siparis';
+const BS_SITE = {'eristemakinasi.com': 'Erişte Makinası', 'patatesezici.com': 'Patates Dilimleyici', 'basmalicirpici.com': 'Basmalı Çırpıcı', 'tavatutucu.com': 'Tava Tutucu', 'kollurende.com': 'Kollu Rende'};
+function bsStage(o){ const k = o.k || {}, d = String(k.durum || '').toLocaleLowerCase('tr');
+  if (o.status === 'processing' || o.status === 'on-hold') return k.kod ? 'done' : (o.uyari ? 'bad' : 'pending');
+  if (o.status === 'kargoda') return k.iade || /iade/.test(d) ? 'iyol' : /teslim edildi/.test(d) ? 'delivered' : 'transit';
+  if (o.status === 'completed') return 'delivered';
+  if (o.status === 'teslimsiz') return 'iyol';
+  if (o.status === 'iade' || o.status === 'refunded') return 'iin';
+  return 'iptal'; }
+function bsLoad(force){ const B = S.bsa = S.bsa || {}; if (B.loading || (!force && B.list && Date.now() - B.at < 60000)) return; B.loading = true;
+  api('/api/bs/list', force ? {force: 1} : {}).then(r => { B.list = r.orders || []; B.at = Date.now(); B.err = ''; }).catch(e => { B.err = errText(e); }).finally(() => { B.loading = false; if (S.tab === 'addr') render(); }); }
+function bsAddrHtml(A){ const B = S.bsa = S.bsa || {}; bsLoad(false); if (A.view === 'printed') A.view = 'done';
+  const CH = [['bad', 'Sorunlu'], ['pending', 'Sürat bekleyen'], ['done', 'Sürat kayıtlı'], ['transit', 'Sürat yolda'], ['delivered', 'Sürat teslim edildi'], ['iyol', 'İade dönüş yolunda'], ['iin', 'İade depoya ulaştı'], ['all', 'Tümü']];
+  const cnt = {}; for (const o of B.list || []) { const t = bsStage(o); cnt[t] = (cnt[t] || 0) + 1; } cnt.all = (B.list || []).length;
+  let h = `${adBrandTabs()}<div style="margin:2px 0 14px"><h2 class="sec" style="color:var(--tm)">Beş Site · Adres düzeltme ve kargo</h2><p class="lead small">Erişte Makinası, Patates Dilimleyici, Basmalı Çırpıcı, Tava Tutucu ve Kollu Rende siparişleri. Kargo durumu Beş Site panelinin Sürat takibinden gelir; barkod şimdilik <a href="${BS_PANEL}" target="_blank" rel="noopener">Beş Site panelinden</a> (Sürat'e kaydet).</p></div>
+  <div class="filters" style="margin-bottom:10px;flex-wrap:wrap;gap:8px"><div class="chips">${CH.map(([v, t]) => `<button class="chip" data-act="ad-view" data-id="${v}" aria-pressed="${A.view === v}">${t}${cnt[v] ? ` <b>${fmtN(cnt[v])}</b>` : ''}</button>`).join('')}</div>
+    <form id="f-adq" class="row" style="gap:6px;flex:1;min-width:220px"><input class="input" id="ad-q" placeholder="Sipariş no, takip no ya da müşteri adı" value="${esc(A.q)}" style="flex:1"><button class="btn sm" type="submit">Ara</button>${A.q ? '<button class="btn sm ghost" type="button" data-act="ad-clear">Temizle</button>' : ''}<button class="btn sm ghost" type="button" data-act="bs-sync">Yenile</button></form></div>`;
+  if (B.err && !B.list) return h + `<div class="banner bad"><div>${esc(B.err)}</div></div>`; if (!B.list) return h + loading();
+  const q = trFold(A.q || ''), L = B.list.filter(o => A.view === 'all' || bsStage(o) === A.view).filter(o => !q || trFold(`${o.id} BS${o.id} ${o.name} ${o.phone} ${o.ilce} ${TR_IL[o.il - 1] || ''} ${(o.k || {}).takip || ''}`).includes(q));
+  const ST = {processing: 'Yeni', 'on-hold': 'Beklemede', kargoda: 'Kargolandı', completed: 'Teslim edildi', teslimsiz: 'Teslim alınmadı', iade: 'İade edildi', refunded: 'İade edildi', cancelled: 'İptal'};
+  const addrCol = A.view === 'bad' || A.view === 'pending';
+  h += `<div class="small muted" style="margin:0 0 10px">${fmtN(L.length)} sipariş${B.at ? ' · ' + esc(new Date(B.at).toLocaleTimeString('tr-TR', {hour: '2-digit', minute: '2-digit'})) : ''}</div>`;
+  if (!L.length) return h + `<div class="panel empty"><h4>Sipariş yok</h4></div>`;
+  h += `<div class="tbl-wrap" style="margin-bottom:14px"><table class="t"><thead><tr><th>Sipariş</th><th>Müşteri</th>${addrCol ? '<th>Adres</th>' : ''}<th>Sürat</th><th class="r">Tutar</th></tr></thead><tbody>`;
+  for (const o of L) { const k = o.k || {}, st = bsStage(o), il = TR_IL[o.il - 1] || '';
+    h += `<tr${st === 'bad' ? ' class="srhot"' : ''}><td class="mono" style="white-space:nowrap"><a href="https://eristemakinasi.com/wp-admin/admin.php?page=wc-orders&action=edit&id=${o.id}" target="_blank" rel="noopener">#${o.id}</a><div class="small muted">${esc(cDay(String(o.at || '').slice(0, 10)))}</div><div class="small" style="color:var(--tm)">${esc(BS_SITE[o.site] || o.site)}</div></td>
+      <td>${esc(o.name)}<div class="small muted">${esc([o.ilce, il].filter(Boolean).join(' / '))}</div><div class="small muted">${(o.items || []).map(i => esc(i.n) + (i.q > 1 ? ' ×' + fmtN(i.q) : '')).join(', ')}</div>${o.phone ? `<div class="small"><a href="tel:${esc(o.phone)}">${esc(o.phone)}</a></div>` : ''}</td>
+      ${addrCol ? `<td class="small">${esc(o.addr)}${o.uyari ? `<div><span class="pill p-bad">${esc(o.uyari)}</span></div>` : ''}${o.note ? `<div class="muted">Not: ${esc(o.note)}</div>` : ''}</td>` : ''}
+      <td class="small">${k.takip ? `<span class="mono">${esc(k.takip)}</span>` : k.kod ? `<span class="mono">${esc(k.kod)}</span>` : '<span class="muted">—</span>'}<div><span class="pill ${st === 'delivered' ? 'p-good' : st === 'iptal' ? 'p-mute' : st === 'iyol' || st === 'iin' || st === 'bad' ? 'p-bad' : st === 'transit' ? 'p-brass' : 'p-warn'}">${esc(ST[o.status] || o.status)}</span></div>${k.durum ? `<div class="muted">${esc(k.durum)}${k.yer ? ' · ' + esc(k.yer) : ''}</div>` : ''}${k.neden ? `<div class="muted">${esc(k.neden)}</div>` : ''}</td>
+      <td class="r small">${tlS(o.total)}<div class="muted">${o.odeme === 'kart' ? 'kapıda kart' : o.odeme === 'nakit' ? 'kapıda nakit' : esc(o.odeme || '')}</div></td></tr>`; }
+  return h + `</tbody></table></div>`; }
 function kpAddrHtml(){ const K = S.kpa = S.kpa || {}; kpaLoad(false); K.edit = K.edit || {}; K.res = K.res || {};
   if (K.err && !K.list) return `<div class="banner bad"><div>${esc(K.err)}</div></div>`; if (!K.list) return loading();
   const q = trFold(aS().q || ''), L = K.list.filter(o => !q || trFold(`${o.id} ${o.customer_name} ${o.phone} ${o.city} ${o.district}`).includes(q));
@@ -2433,7 +2469,7 @@ function kbpLoad(force){ const K = S.kbp; if (ROLE() === 'depo' || (K && K.loadi
 function homePg(v){ if (v !== undefined) { S.homePg = v; try { localStorage.setItem('lb_homepg', v); } catch (e) {} return v; }
   if (!S.homePg) { let x = ''; try { x = localStorage.getItem('lb_homepg') || ''; } catch (e) {} S.homePg = HK_PAGES.some(p => p[0] === x) ? x : HK_PAGES[0][0]; } return S.homePg; }
 (() => { let x0 = null, y0 = 0; document.addEventListener('touchstart', e => { const t = e.target; if (S.tab !== 'addr' || S.sheet || !e.touches[0] || (t.closest && t.closest('input,select,textarea,.tbl-wrap,.chips'))) { x0 = null; return; } x0 = e.touches[0].clientX; y0 = e.touches[0].clientY; }, {passive: true});
-  document.addEventListener('touchend', e => { if (x0 === null || S.tab !== 'addr') return; const t = e.changedTouches[0], dx = t.clientX - x0, dy = t.clientY - y0; x0 = null; if (Math.abs(dx) < 70 || Math.abs(dy) > Math.abs(dx) * 0.6) return; const nb = dx < 0 ? 'kb' : 'lh'; if (nb === adBrand()) return; S.adBrand = nb; try { localStorage.setItem('lb_adbrand', nb); } catch (x) {} render(); window.scrollTo({top: 0}); }, {passive: true}); })();
+  document.addEventListener('touchend', e => { if (x0 === null || S.tab !== 'addr') return; const t = e.changedTouches[0], dx = t.clientX - x0, dy = t.clientY - y0; x0 = null; if (Math.abs(dx) < 70 || Math.abs(dy) > Math.abs(dx) * 0.6) return; const BO = AD_BRANDS.map(b => b[0]), bi = BO.indexOf(adBrand()), nb = BO[Math.max(0, Math.min(BO.length - 1, bi + (dx < 0 ? 1 : -1)))]; if (nb === adBrand()) return; S.adBrand = nb; try { localStorage.setItem('lb_adbrand', nb); } catch (x) {} render(); window.scrollTo({top: 0}); }, {passive: true}); })();
 function homePgStep(d){ const i = HK_PAGES.findIndex(p => p[0] === homePg()), n = HK_PAGES[i + d]; if (!n) return false; homePg(n[0]); if (n[0] === 'kristal' || n[0] === 'all') kbpLoad(true); render(); return true; }
 setInterval(() => { if (S.tab === 'home' && document.visibilityState === 'visible' && S.authed) kbpLoad(false); }, 60000);
 (() => { let x0 = null, y0 = 0; document.addEventListener('touchstart', e => { const t = e.target; if (S.tab !== 'home' || S.sheet || !e.touches[0] || !(t.closest && t.closest('.hk-swipe, .hk-tabs'))) { x0 = null; return; } x0 = e.touches[0].clientX; y0 = e.touches[0].clientY; }, {passive: true});
@@ -5759,7 +5795,8 @@ document.addEventListener('click', async e => {
       K.busy = o.id; render();
       try { await api('/api/kpaddr/save', {id: o.id, name: `${f.firstName} ${f.lastName}`.trim(), phone: f.phone, city: il != null ? TR_IL[il] : f.province, district: d || f.city, address: f.address1}); delete K.edit[id]; K.at = 0; toast(`#${o.id} adresi kaydedildi.`); kpaLoad(true); } catch (err) { toast(errText(err), true); }
       K.busy = null; render(); break; }
-    case 'ad-brand': { S.adBrand = id === 'kb' ? 'kb' : 'lh'; try { localStorage.setItem('lb_adbrand', S.adBrand); } catch (e) {} const A = aS(); if (A.sel) A.sel.clear(); render(); break; }
+    case 'bs-sync': bsLoad(true); render(); break;
+    case 'ad-brand': { S.adBrand = id === 'kb' || id === 'bs' ? id : 'lh'; try { localStorage.setItem('lb_adbrand', S.adBrand); } catch (e) {} const A = aS(); if (A.sel) A.sel.clear(); render(); break; }
     case 'unmerge': { const it = (S.sheet.list || []).find(x => x.key === id); if (!it || !confirm(`"${it.name}" ürününün birleştirmesi geri alınsın mı?`)) break; S.sheet.busy = id; renderSheet(true);
       await run(async () => { try { await api('/api/products/unmerge', {key: id}); toast('Birleştirme geri alındı.'); S.sheet.list = (S.sheet.list || []).filter(x => x.key !== id); S.kb = undefined; } finally { if (S.sheet) { S.sheet.busy = null; renderSheet(true); } } }); break; }
     case 'kb-copy': { const i = $('#kb-url'); try { await navigator.clipboard.writeText(i.value); toast('Adres kopyalandı.'); } catch (e) { i.select(); } break; }

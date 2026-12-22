@@ -469,7 +469,7 @@ async function kpImportShips(env) {
 }
 // Site siparişi: Kristal Panel /api/order ile aynı alanlar ve kurallar; anahtar KP_ORDER_KEY (x-api-key ya da Bearer)
 /* ---------- Beş Site (eristemakinasi.com WooCommerce, arkadaşın paneli yerinde kalır): REST API ---------- */
-const WC_BASE = 'https://eristemakinasi.com/wp-json/wc/v3';
+const WC_BASE = 'https://eristemakinasi.com/wp-json/wc/v3', BS_CACHE = { list: null, at: 0 };
 async function wcApi(env, path, opt = {}) {
   if (!env.WC_KEY || !env.WC_SECRET) return { ok: false, error: 'WC_KEY/WC_SECRET tanımlı değil' };
   const r = await fetch(WC_BASE + path, { method: opt.method || 'GET', headers: { authorization: 'Basic ' + btoa(env.WC_KEY + ':' + env.WC_SECRET), 'content-type': 'application/json', 'user-agent': 'LilyaBackstage/1.0' }, body: opt.body ? JSON.stringify(opt.body) : undefined });
@@ -4061,6 +4061,16 @@ async function api(req, env, path, ctx) {
     const st = env.KDB.prepare(`SELECT id, created_at, channel, customer_name, phone, city, district, qty_elmas, qty_kristal, amount_tl, status, status_date, tracking_no, bk_id, bk_status, sr_fee, sr_teslim, sr_sube_at, free_reason FROM orders WHERE ${W[k]}${qs} ORDER BY ${k === 'subede' ? 'COALESCE(sr_sube_at, created_at), id' : 'id DESC'} LIMIT 150`);
     const { results } = await (term ? st.bind('%' + term + '%', term.replace(/^#/, '')) : st).all();
     return json({ ok: true, orders: results || [] }); }
+  if (path === '/api/bs/list') { // Beş Site siparişleri (WooCommerce; Sürat bilgisi eklentinin kendi takibinden)
+    const now = Date.now(); if (!BS_CACHE.list || body.force || now - BS_CACHE.at > 45000) {
+      const all = []; for (let pg = 1; pg <= 10; pg++) { const r = await wcApi(env, '/orders?per_page=100&page=' + pg + '&orderby=date&order=desc'); if (!r.ok) return bad('Beş Site bağlantısı: ' + (r.data && r.data.message || r.text || ('kod ' + r.status)), 502); all.push(...(r.data || [])); if ((r.data || []).length < 100) break; }
+      const M = (o, k) => { const m = (o.meta_data || []).find(x => x.key === k); return m ? m.value : ''; };
+      BS_CACHE.list = all.filter(o => !['checkout-draft', 'pending', 'failed', 'trash'].includes(o.status)).map(o => { const a = o.shipping && o.shipping.address_1 ? o.shipping : o.billing;
+        return { id: o.id, site: M(o, '_bs_site') || o.created_via || '', at: o.date_created, status: o.status, name: [a.first_name, a.last_name].filter(Boolean).join(' '), phone: a.phone || (o.billing || {}).phone || '', il: /^TR\d\d$/.test(a.state || '') ? Number(a.state.slice(2)) : 0, ilce: a.city || '', addr: [a.address_1, a.address_2].filter(Boolean).join(' '), mah: M(o, '_bs_mahalle'),
+          items: (o.line_items || []).map(i => ({ n: i.name, sku: i.sku, q: i.quantity })), total: Number(o.total) || 0, odeme: M(o, '_bs_odeme') || (o.payment_method === 'cod' ? 'nakit' : o.payment_method), uyari: M(o, '_bs_uyari'), note: o.customer_note || '',
+          k: { kod: M(o, '_bs_kargo_kod'), takip: M(o, '_bs_kargo_takip'), durum: M(o, '_bs_kargo_durum'), yer: M(o, '_bs_kargo_yer'), tur: M(o, '_bs_kargo_tur'), tutar: Number(M(o, '_bs_kargo_tutar')) || 0, iade: M(o, '_bs_kargo_iade'), neden: M(o, '_bs_kargo_neden'), bakildi: Number(M(o, '_bs_kargo_bakildi')) || 0 } }; });
+      BS_CACHE.at = now; }
+    return json({ ok: true, at: BS_CACHE.at, orders: BS_CACHE.list }); }
   if (path === '/api/bs/raw') { // Beş Site (WooCommerce) bağlantı denemesi: son siparişler ham hâliyle (salt okuma)
     const r = await wcApi(env, '/orders?per_page=' + Math.min(20, Math.max(1, Number(body.n) || 3)) + (body.status ? '&status=' + encodeURIComponent(body.status) : ''));
     const st = body.statuses ? await wcApi(env, '/reports/orders/totals') : null; return json({ ...r, statuses: st && st.data }); }
