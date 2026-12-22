@@ -385,6 +385,26 @@ async function kpProfit(env, from, to, withOrders) {
   if (withOrders) out.orders = orders.map(o => { const e = kpEcon(o, s); return { id: o.id, date: o.order_date, name: o.customer_name || '', channel: o.channel, status: o.status, amount: o.amount_tl, elmas: o.qty_elmas || 0, kristal: o.qty_kristal || 0, free: o.free_reason || null, real: !!(e && e.real), e: e && { sale: e.sale, product: e.product, pack: e.pack, cargo: e.cargo, ret: e.ret, net: e.net } }; });
   return out;
 }
+// Kristal Bardak Meta reklam harcaması: Windsor üzerinden yarım saatte bir, son 7 gün (Kristal Bardak veritabanına yazılır)
+const KP_META_ACC = '2765195297208876', KP_META_START = '2026-11-24';
+async function kpAdsSync(env, force) {
+  let key = String(env.WINDSOR_KEY || '').trim(); const mk = /api_key=([^&\s]+)/.exec(key); if (mk) key = mk[1];
+  if (!key || !env.KDB) return { ok: false, msg: 'WINDSOR_KEY tanımlı değil.' };
+  if (!force && Date.now() - (Number(await getSetting(env, 'kp_ads_at')) || 0) < 1740000) return { ok: true, skip: true };
+  await setSetting(env, 'kp_ads_at', String(Date.now()));
+  const today = kpToday(); let since = kpAdd(today, -6); if (since < KP_META_START) since = KP_META_START; let res;
+  try {
+    const r = await fetch(`https://connectors.windsor.ai/facebook?date_from=${since}&date_to=${today}&fields=date,account_id,account_currency,spend&api_key=${encodeURIComponent(key)}`, { signal: AbortSignal.timeout(60000) });
+    const j = await r.json().catch(() => null), data = j && Array.isArray(j.data) ? j.data : null;
+    if (!r.ok || !data) res = { ok: false, msg: 'Windsor hatası: ' + String((j && (j.error || j.message || j.detail)) || 'HTTP ' + r.status).split(key).join('***').slice(0, 200) };
+    else { const rows = data.filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d.date || '') && d.date >= KP_META_START && d.date <= today && (!d.account_id || String(d.account_id).replace(/\D/g, '') === KP_META_ACC));
+      if (rows.some(d => d.account_currency && d.account_currency !== 'TRY')) res = { ok: false, msg: 'Reklam hesabı para birimi TL değil; yazılmadı.' };
+      else { const by = {}; for (const d of rows) { const x = Number(d.spend); if (Number.isFinite(x) && x >= 0) by[d.date] = (by[d.date] || 0) + x; }
+        let sum = 0; const st = Object.keys(by).map(dt => { const v = kpR2(by[dt]); sum += v; return env.KDB.prepare('INSERT INTO ad_spend(date,amount_tl) VALUES(?,?) ON CONFLICT(date) DO UPDATE SET amount_tl=excluded.amount_tl').bind(dt, v); });
+        if (st.length) await env.KDB.batch(st); res = { ok: true, msg: `${st.length} gün güncellendi (${since} – ${today}), toplam ${kpR2(sum)} TL` }; } }
+  } catch (e) { res = { ok: false, msg: 'Windsor sunucusuna ulaşılamadı.' }; }
+  await setSetting(env, 'kp_ads_last', JSON.stringify({ at: Date.now(), ...res })); return res;
+}
 async function kpStock(env) {
   const mv = (await env.KDB.prepare('SELECT model, COALESCE(SUM(qty),0) q FROM stock_moves GROUP BY model').all()).results || [];
   const sh = await env.KDB.prepare("SELECT COALESCE(SUM(qty_elmas),0) e, COALESCE(SUM(qty_kristal),0) k FROM orders WHERE status IN ('kargoda','teslim','iade_yolda')").first();
@@ -3004,7 +3024,7 @@ const P_DEPO = new Set(['/api/sync', '/api/products/lookup', '/api/products/scan
   '/api/shorder/create', '/api/shorder/products']);
 const P_DEPO_CONN = new Set(['/api/settings', '/api/export', '/api/restore', '/api/ingest/orders', '/api/ingest/products', '/api/shopify/push', '/api/shopify/products', '/api/shopify/sync', '/api/shopify/pause',
   '/api/bk/status', '/api/bk/sample', '/api/bk/sync', '/api/surat/mode', '/api/surat/settings', '/api/surat/diag', '/api/surat/probe', '/api/surat/schema', '/api/surat/trackdiag', '/api/finance/sync', '/api/trendyol/products-now', '/api/desi/set', '/api/audit/start', '/api/audit/fix']); // Bağlantılar & yedek (depoya kapalı)
-const P_DEPO_NO = new Set(['/api/home', '/api/kbpanel', '/api/kbp/profit', '/api/profit', '/api/reports', '/api/reports/products', '/api/reports/rebuild', '/api/orders/prof', '/api/orders/profdet', '/api/pricing', '/api/costs', '/api/costs/reset', '/api/ads', '/api/retcargo/analysis', '/api/undcargo/analysis', '/api/desi/status']);
+const P_DEPO_NO = new Set(['/api/home', '/api/kbpanel', '/api/kbp/profit', '/api/kbp/adsync', '/api/profit', '/api/reports', '/api/reports/products', '/api/reports/rebuild', '/api/orders/prof', '/api/orders/profdet', '/api/pricing', '/api/costs', '/api/costs/reset', '/api/ads', '/api/retcargo/analysis', '/api/undcargo/analysis', '/api/desi/status']);
 const P_READ = new Set(['/api/home', '/api/kbpanel', '/api/kbp/profit', '/api/profit', '/api/orders/page', '/api/orders/get', '/api/orders/customer', '/api/orders/search', '/api/orders/prof', '/api/orders/profdet', '/api/reports', '/api/reports/products',
   '/api/pay/list', '/api/cari/list', '/api/cari/get', '/api/cari/merges', '/api/cari/imports', '/api/qna/list', '/api/shaddr/list', '/api/shaddr/transit', '/api/shaddr/shipped', '/api/srret/list',
   '/api/surat/status', '/api/shopify/status', '/api/products/listings', '/api/products/pending', '/api/products/merges', '/api/products/scan-index', '/api/products/lookup', '/api/pricing', '/api/audit',
@@ -3904,7 +3924,8 @@ async function api(req, env, path, ctx) {
   if (path === '/api/home') return json(await homeData(env, ctx, !!body.force));
   if (path === '/api/kbpanel') return json(await kbPanel(env, !!body.force));
   if (path === '/api/kbp/profit') { const f = String(body.from || ''), t = String(body.to || ''); if (!/^\d{4}-\d{2}-\d{2}$/.test(f) || !/^\d{4}-\d{2}-\d{2}$/.test(t) || f > t) return bad('Tarih aralığı geçersiz.');
-    try { return json({ ok: true, ...(await kpProfit(env, f, t, true)) }); } catch (e) { return bad(String(e.message || e)); } }
+    try { let ads = null; try { ads = JSON.parse((await getSetting(env, 'kp_ads_last')) || 'null'); } catch (e) {} return json({ ok: true, ...(await kpProfit(env, f, t, true)), ads, adsKey: !!String(env.WINDSOR_KEY || '').trim() }); } catch (e) { return bad(String(e.message || e)); } }
+  if (path === '/api/kbp/adsync') { const r = await kpAdsSync(env, true); return r.ok ? json(r) : bad(r.msg); }
   if (path === '/api/weather') { try { return json(await weatherData(req, body)); } catch (e) { return json({ temp: null }); } }
   if (path === '/api/market') { try { return json(await marketData(env)); } catch (e) { return json({ at: Date.now(), items: [] }); } }
   if (method !== 'POST' && path !== '/api/export') return bad('Yöntem desteklenmiyor', 405);
@@ -6192,7 +6213,7 @@ export default {
     }
   },
   // Ana eşitleme her dakika; raporlar 2 dakikada bir ayrı çalışmada (sorgu sınırı ayrı sayılsın, eşitlemeyi yavaşlatmasın)
-  async scheduled(event, env, ctx) { /* Sürat takibi ayrı tetikleyicide: ayrı çalışma, kendi veritabanı sorgu sınırı (ana senkronla paylaşınca sınır doluyordu) */ if (event && event.cron === '*/1 * * * *') { ctx.waitUntil(srTrackCron(env)); return; } ctx.waitUntil(cronRun(env)); ctx.waitUntil(desiRefillCron(env)); ctx.waitUntil(settleCron(env)); /* yedek: ayrı tetikleyici çalışmıyorsa takip burada da yapılır */ ctx.waitUntil((async () => { try { if (Date.now() - (Number(await getSetting(env, 'run_sr_at')) || 0) > 150000) await srTrackCron(env); } catch (e) {} })()); }
+  async scheduled(event, env, ctx) { /* Sürat takibi ayrı tetikleyicide: ayrı çalışma, kendi veritabanı sorgu sınırı (ana senkronla paylaşınca sınır doluyordu) */ if (event && event.cron === '*/1 * * * *') { ctx.waitUntil(srTrackCron(env)); return; } ctx.waitUntil(cronRun(env)); ctx.waitUntil(kpAdsSync(env, false).catch(() => {})); ctx.waitUntil(desiRefillCron(env)); ctx.waitUntil(settleCron(env)); /* yedek: ayrı tetikleyici çalışmıyorsa takip burada da yapılır */ ctx.waitUntil((async () => { try { if (Date.now() - (Number(await getSetting(env, 'run_sr_at')) || 0) > 150000) await srTrackCron(env); } catch (e) {} })()); }
 };
 
 const ICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024"><defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#1d2235"/><stop offset=".55" stop-color="#0f121c"/><stop offset="1" stop-color="#06070b"/></linearGradient><radialGradient id="g1" cx="860" cy="140" r="640" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#6366f1" stop-opacity=".62"/><stop offset="1" stop-color="#6366f1" stop-opacity="0"/></radialGradient><radialGradient id="g2" cx="120" cy="980" r="560" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#22d3ee" stop-opacity=".22"/><stop offset="1" stop-color="#22d3ee" stop-opacity="0"/></radialGradient><linearGradient id="ac" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#a5b4fc"/><stop offset=".5" stop-color="#818cf8"/><stop offset="1" stop-color="#22d3ee"/></linearGradient><clipPath id="r"><rect width="1024" height="1024" rx="230"/></clipPath></defs><g clip-path="url(#r)"><rect width="1024" height="1024" fill="url(#bg)"/><rect width="1024" height="1024" fill="url(#g1)"/><rect width="1024" height="1024" fill="url(#g2)"/><g fill="#fff"><rect x="262" y="236" width="156" height="548" rx="40"/><rect x="262" y="628" width="392" height="156" rx="40"/></g><circle cx="742" cy="706" r="78" fill="url(#ac)"/></g></svg>`;
