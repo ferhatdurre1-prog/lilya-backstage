@@ -330,6 +330,25 @@ async function init0(env) {
   }
   READY = true;
 }
+/* ---------- Kristal Bardak paneli (kristalbardak.xyz): ana ekran sayfası için özet ----------
+   Panelin salt okunur dışa aktarmasından gelir (müşteri bilgisi yok); rakamlar panelin hesabıdır, Backstage yeniden hesaplamaz. 10 dakikada bir yenilenir. */
+async function kbPanel(env, force) {
+  const S0 = await getSettings(env, ['kb_export_key', 'kbp_cache']); let C = null; try { C = JSON.parse(S0.kbp_cache || 'null'); } catch (e) {}
+  if (!S0.kb_export_key) return { ok: false, err: 'Kristal Panel bağlantı anahtarı girilmedi.' };
+  if (C && !force && Date.now() - C.at < 600000) return { ok: true, ...C };
+  const D = 86400000, tr = (ms) => new Date(ms + 3 * 3600000).toISOString().slice(0, 10), today = tr(Date.now()), ym = today.slice(0, 7);
+  const pmStart = new Date(Date.UTC(+ym.slice(0, 4), +ym.slice(5, 7) - 2, 1)).toISOString().slice(0, 10), d59 = tr(Date.now() - 59 * D), from = pmStart < d59 ? pmStart : d59;
+  try {
+    const r = await fetch(`https://kristalbardak.xyz/api/export/kristal/${encodeURIComponent(S0.kb_export_key)}?from=${from}&to=${today}`, { headers: { accept: 'application/json' } });
+    if (!r.ok) throw new Error(r.status === 404 ? 'Anahtar kabul edilmedi' : 'Kristal Panel ' + r.status);
+    const j = await r.json(), all = (j.daily || []).filter(x => x.channel === 'all');
+    const sum = (f, t2) => { const o = { revenue: 0, profit: 0, n: 0 }; for (const x of all) if (x.date >= f && x.date <= t2) { o.revenue += +x.revenue_tl || 0; o.profit += +x.net_profit_tl || 0; o.n += +x.orders || 0; } o.margin = o.revenue ? o.profit / o.revenue * 100 : null; return o; };
+    const y = tr(Date.now() - D), dom = +today.slice(8, 10), pmEnd = (() => { const last = new Date(Date.UTC(+ym.slice(0, 4), +ym.slice(5, 7) - 1, 0)).getUTCDate(); return pmStart.slice(0, 8) + String(Math.min(dom, last)).padStart(2, '0'); })();
+    const out = { at: Date.now(), today: sum(today, today), ys: sum(y, y), month: sum(ym + '-01', today), pm: sum(pmStart, pmEnd), d30: sum(tr(Date.now() - 29 * D), today), p30: sum(tr(Date.now() - 59 * D), tr(Date.now() - 30 * D)),
+      pend: (j.orders || []).filter(o => ['yeni', 'hazirlaniyor'].includes(o.status)).length, stock: j.stock || null, low: j.low_stock ?? null };
+    await setSetting(env, 'kbp_cache', JSON.stringify(out)); return { ok: true, ...out };
+  } catch (e) { if (C) return { ok: true, ...C, stale: true, err: String(e.message || e) }; return { ok: false, err: String(e.message || e) }; }
+}
 async function getSetting(env, k) { const r = await env.DB.prepare('SELECT v FROM settings WHERE k=?1').bind(k).first(); return r ? r.v : null; }
 async function getSettings(env, keys) { const out = {}; const { results } = await env.DB.prepare(`SELECT k,v FROM settings WHERE k IN (${keys.map((_, i) => '?' + (i + 1)).join(',')})`).bind(...keys).all(); for (const r of results) out[r.k] = r.v; return out; }
 const setStmt = (env, k, v) => env.DB.prepare('INSERT INTO settings(k,v) VALUES(?1,?2) ON CONFLICT(k) DO UPDATE SET v=excluded.v WHERE settings.v IS NOT excluded.v').bind(k, String(v));
@@ -2931,8 +2950,8 @@ const P_DEPO = new Set(['/api/sync', '/api/products/lookup', '/api/products/scan
   '/api/shorder/create', '/api/shorder/products']);
 const P_DEPO_CONN = new Set(['/api/settings', '/api/export', '/api/restore', '/api/ingest/orders', '/api/ingest/products', '/api/shopify/push', '/api/shopify/products', '/api/shopify/sync', '/api/shopify/pause',
   '/api/bk/status', '/api/bk/sample', '/api/bk/sync', '/api/surat/mode', '/api/surat/settings', '/api/surat/diag', '/api/surat/probe', '/api/surat/schema', '/api/surat/trackdiag', '/api/finance/sync', '/api/trendyol/products-now', '/api/desi/set', '/api/audit/start', '/api/audit/fix']); // Bağlantılar & yedek (depoya kapalı)
-const P_DEPO_NO = new Set(['/api/home', '/api/profit', '/api/reports', '/api/reports/products', '/api/reports/rebuild', '/api/orders/prof', '/api/orders/profdet', '/api/pricing', '/api/costs', '/api/costs/reset', '/api/ads', '/api/retcargo/analysis', '/api/undcargo/analysis', '/api/desi/status']);
-const P_READ = new Set(['/api/home', '/api/profit', '/api/orders/page', '/api/orders/get', '/api/orders/customer', '/api/orders/search', '/api/orders/prof', '/api/orders/profdet', '/api/reports', '/api/reports/products',
+const P_DEPO_NO = new Set(['/api/home', '/api/kbpanel', '/api/profit', '/api/reports', '/api/reports/products', '/api/reports/rebuild', '/api/orders/prof', '/api/orders/profdet', '/api/pricing', '/api/costs', '/api/costs/reset', '/api/ads', '/api/retcargo/analysis', '/api/undcargo/analysis', '/api/desi/status']);
+const P_READ = new Set(['/api/home', '/api/kbpanel', '/api/profit', '/api/orders/page', '/api/orders/get', '/api/orders/customer', '/api/orders/search', '/api/orders/prof', '/api/orders/profdet', '/api/reports', '/api/reports/products',
   '/api/pay/list', '/api/cari/list', '/api/cari/get', '/api/cari/merges', '/api/cari/imports', '/api/qna/list', '/api/shaddr/list', '/api/shaddr/transit', '/api/shaddr/shipped', '/api/srret/list',
   '/api/surat/status', '/api/shopify/status', '/api/products/listings', '/api/products/pending', '/api/products/merges', '/api/products/scan-index', '/api/products/lookup', '/api/pricing', '/api/audit',
   '/api/tycari/recon', '/api/srcari/summary', '/api/srcari/ko', '/api/srcari/recon', '/api/paytr/status', '/api/paytr/recon', '/api/bk/status', '/api/inspect/list', '/api/labels/pending', '/api/outlists/list',
@@ -3829,6 +3848,7 @@ async function api(req, env, path, ctx) {
   if (path === '/api/qna/general') { await setSetting(env, 'qa_general', String(body.text || '').slice(0, 4000)); return json({ ok: true }); }
   if (path === '/api/qna/sync') { try { const r = await syncTrendyolQna(env); try { r.hist = await syncQnaHistory(env, 2); } catch (e) {} return json(r); } catch (e) { return bad(e.message || String(e)); } }
   if (path === '/api/home') return json(await homeData(env, ctx, !!body.force));
+  if (path === '/api/kbpanel') return json(await kbPanel(env, !!body.force));
   if (path === '/api/weather') { try { return json(await weatherData(req, body)); } catch (e) { return json({ temp: null }); } }
   if (path === '/api/market') { try { return json(await marketData(env)); } catch (e) { return json({ at: Date.now(), items: [] }); } }
   if (method !== 'POST' && path !== '/api/export') return bad('Yöntem desteklenmiyor', 405);

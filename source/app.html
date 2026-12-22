@@ -2324,13 +2324,19 @@ function repChart(rows, gran){
 }
 /* ============ Ana ekran ============ */
 // Ana ekran sayfaları (sırayla kaydırılır); yeni mağaza eklemek için buraya satır eklenir
-const HK_PAGES = [['trendyol', 'Trendyol', 'hk-ty'], ['shopify', 'Shopify', 'hk-sh'], ['all', 'Toplam', 'hk-all']];
+const HK_PAGES = [['trendyol', 'Trendyol', 'hk-ty'], ['shopify', 'Shopify', 'hk-sh'], ['kristal', 'Kristal Bardak', 'hk-kb'], ['all', 'Toplam', 'hk-all']];
+// Kristal Bardak paneli özeti (10 dakikada bir)
+function kbpLoad(force){ const K = S.kbp; if (ROLE() === 'depo' || (K && K.loading) || (!force && K && Date.now() - (K.at || 0) < 600000)) return;
+  S.kbp = {...(K || {}), loading: true}; api('/api/kbpanel', force ? {force: true} : {}).then(r => { S.kbp = {...r, at: Date.now()}; if (S.tab === 'home') render(); }).catch(e => { S.kbp = {ok: false, err: errText(e), at: Date.now()}; }); }
 function homePg(v){ if (v !== undefined) { S.homePg = v; try { localStorage.setItem('lb_homepg', v); } catch (e) {} return v; }
   if (!S.homePg) { let x = ''; try { x = localStorage.getItem('lb_homepg') || ''; } catch (e) {} S.homePg = HK_PAGES.some(p => p[0] === x) ? x : HK_PAGES[0][0]; } return S.homePg; }
 function homePgStep(d){ const i = HK_PAGES.findIndex(p => p[0] === homePg()), n = HK_PAGES[i + d]; if (!n) return false; homePg(n[0]); render(); return true; }
 (() => { let x0 = null, y0 = 0; document.addEventListener('touchstart', e => { const t = e.target; if (S.tab !== 'home' || S.sheet || !e.touches[0] || !(t.closest && t.closest('.hk-swipe, .hk-tabs'))) { x0 = null; return; } x0 = e.touches[0].clientX; y0 = e.touches[0].clientY; }, {passive: true});
   document.addEventListener('touchend', e => { if (x0 === null || S.tab !== 'home') return; const t = e.changedTouches[0], dx = t.clientX - x0, dy = t.clientY - y0; x0 = null; if (Math.abs(dx) < 50 || Math.abs(dy) > Math.abs(dx) * 0.7) return; homePgStep(dx < 0 ? 1 : -1); }, {passive: true});
   document.addEventListener('keydown', e => { if (S.tab !== 'home' || S.sheet || !['ArrowLeft', 'ArrowRight'].includes(e.key)) return; const t = e.target; if (t && t.closest && t.closest('input,select,textarea,[contenteditable]')) return; if (homePgStep(e.key === 'ArrowRight' ? 1 : -1)) e.preventDefault(); }); })();
+function kbpStockCard(K){ const st = K && K.stock && K.stock.free, low = K && K.low != null ? K.low : 20;
+  const box = (m, t) => { const n = st ? st[m] : null; return `<div class="kpi" style="flex:1;text-align:center"><div class="k">${t}</div><div style="font-size:26px;font-weight:800;color:${n == null ? 'var(--ink-3)' : n <= 0 ? 'var(--bad)' : n <= low ? 'var(--orange)' : 'var(--good)'}">${n == null ? '—' : fmtN(n)}</div><div class="small muted">adet${n != null && n <= low ? ' · azaldı' : ''}</div></div>`; };
+  return `<div class="card h-rec"><div class="spread"><h3 style="margin:0">Kristal Bardak stok</h3><a class="pill" href="https://kristalbardak.xyz" target="_blank" rel="noopener" style="background:var(--kb-soft);color:var(--kb);text-decoration:none">Kristal Panel ›</a></div><div class="row" style="gap:10px">${box('elmas', 'Elmas')}${box('kristal', 'Kristal')}</div><p class="small muted" style="margin:0">Satılabilir stok (hazırlanan siparişler düşülmüş). Rakamlar Kristal Panel'den gelir.</p></div>`; }
 function viewHome(){
   homeMaybeLoad();
   const H = S.home && S.home.data;
@@ -2361,17 +2367,20 @@ function viewHome(){
         box0(cls, fmtN(pend), `bugün ${fmtN(t.n || 0)} sip. ${ar(t.n || 0, y.n || 0)}`, 'color:var(--orange)', 'orders-new', '')]; };
     // Ana ekran mağaza mağaza: Trendyol → Shopify → Toplam (kaydırarak ya da sekmeyle); sütunlar ciro · kâr · kâr %
     const PG = HK_PAGES, pg = PG.find(x => x[0] === homePg()) || PG[0], key = pg[0];
-    const src = key === 'all' ? all : null, get = (per) => src ? (src[per] || {}) : cel(C[per], key);
+    kbpLoad(false); const KB = S.kbp && S.kbp.ok ? S.kbp : null;
+    const addKb = (P, q) => { const k = KB && KB[q]; if (!k) return P || {}; const r = (+(P || {}).revenue || 0) + k.revenue, p = (+(P || {}).profit || 0) + k.profit; return {...(P || {}), revenue: r, profit: p, margin: r ? p / r * 100 : null, n: (+(P || {}).n || 0) + k.n}; };
+    const src = key === 'all' ? {today: addKb(all.today, 'today'), ys: addKb(all.ys, 'ys'), month: addKb(all.month, 'month'), d30: addKb(all.d30, 'd30'), pm: addKb(all.pm, 'pm'), p30: addKb(all.p30, 'p30')} : key === 'kristal' ? (KB || {}) : null, get = (per) => src ? (src[per] || {}) : cel(C[per], key);
     const X = {t: get('today'), y: get('ys'), m: get('month'), d: get('d30'), pm: (src ? src.pm : C.pm && C.pm[key]) || {}, p3: (src ? src.p30 : C.p30 && C.p30[key]) || {}};
-    const pend = key === 'all' ? (nw.n || 0) + (nw.sh || 0) : key === 'trendyol' ? nw.n || 0 : nw.sh || 0;
-    const ga = key === 'all' ? 'home-go' : 'home-go2', gid = (per) => key === 'all' ? `${per}-products` : `${per}|${key}`;
+    const pend = key === 'all' ? (nw.n || 0) + (nw.sh || 0) + (KB ? KB.pend || 0 : 0) : key === 'trendyol' ? nw.n || 0 : key === 'kristal' ? (KB ? KB.pend || 0 : 0) : nw.sh || 0;
+    const ga = key === 'kristal' ? 'kbp-open' : key === 'all' ? 'home-go' : 'home-go2', gid = (per) => key === 'all' ? `${per}-products` : `${per}|${key}`;
     const line = (lbl, P, prev, per) => { const r = Number(P.revenue) || 0, p = Number(P.profit) || 0, m = P.margin != null ? P.margin : (r ? p / r * 100 : null);
       return `<div class="hk-row">${lbl}</div>${box('hk3', tk(r), 'ciro', 'color:var(--ink)', ga, gid(per), ar(r, prev.revenue))}${box('hk3', t0(p), 'kâr', prof(p), ga, gid(per), ar(p, prev.profit))}${HID ? box0('hk3', '%••', 'kâr yüzdesi', 'color:var(--ink-3)', ga, gid(per), '') : box0('hk3', mg(m), 'kâr yüzdesi', prof(p), ga, gid(per), '')}`; };
     h += `<div class="hk-wrap"><div class="hk-tabs" role="tablist">${PG.map(x => `<button type="button" class="hk-tab ${x[2]}" role="tab" data-act="hk-pg" data-id="${x[0]}" aria-selected="${x[0] === key}">${x[1]}</button>`).join('')}</div>
       <div class="hk-swipe"><div class="hk-grid hk-grid3"><button type="button" class="hk-eye" data-act="hk-eye" aria-label="${HID ? 'Tutarları göster' : 'Tutarları gizle'}" title="${HID ? 'Tutarları göster' : 'Tutarları gizle'}" style="border:0;background:none;cursor:pointer;color:var(--ink-2);display:flex;align-items:center;justify-content:center;padding:6px"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>${HID ? '' : '<path d="M3 3l18 18"/>'}</svg></button><span class="hk-ch ${pg[2]}">Ciro</span><span class="hk-ch ${pg[2]}">Kâr</span><span class="hk-ch ${pg[2]}">Kâr %</span>
       ${line('Bugün', X.t, X.y, 'today')}${line('Bu ay', X.m, X.pm, 'month')}${line('Son 30 gün', X.d, X.p3, 'd30')}</div>
       <button type="button" class="hk-pend" data-act="orders-new">Bekleyen <b>${fmtN(pend)}</b> sipariş <span class="muted">· bugün ${fmtN(X.t.n || 0)} sipariş ${ar(X.t.n || 0, X.y.n || 0)}</span></button>
-      <div class="hk-dots">${PG.map(x => `<span${x[0] === key ? ' class="on"' : ''}></span>`).join('')}</div></div></div>` + homeRecent(key === 'all' ? '' : key);
+      ${key === 'kristal' && !KB ? `<p class="small muted" style="margin:0 0 6px">${S.kbp && S.kbp.err ? '⚠️ ' + esc(S.kbp.err) : 'Kristal Panel\'den alınıyor…'}</p>` : key === 'kristal' && KB.stale ? `<p class="small muted" style="margin:0 0 6px">⏳ Son alınan özet (${esc(KB.err || '')})</p>` : ''}
+      <div class="hk-dots">${PG.map(x => `<span${x[0] === key ? ' class="on"' : ''}></span>`).join('')}</div></div></div>` + (key === 'kristal' ? kbpStockCard(KB) : homeRecent(key === 'all' ? '' : key));
   } else if (S.home && S.home.err) h += `<div class="card"><b>Özet alınamadı</b><p class="muted small">${esc(S.home.err)}</p><button class="btn" data-act="home-retry">Tekrar dene</button></div>`;
   else h += `<div class="home-grid">${'<div class="kpi skel" style="height:96px;border-radius:14px"></div>'.repeat(4)}</div><p class="muted small" style="margin:-6px 0 14px">${S.home && S.home.perr ? 'Son hesaplama hatası: ' + esc(S.home.perr) : 'Bu ayın özeti hesaplanıyor…'}</p>`;
   // Dikkat gerektirenler (özet gelmeden de gösterilir)
@@ -2390,7 +2399,8 @@ function viewHome(){
   const hp = homePg(), nw2 = (S.sync.trendyol || {}).newOrders || {}, A1 = [];
   if (hp === 'trendyol' || hp === 'all') A1.push(act('Aksiyon bekleyen iade', pendN, 'ret-tab', 'action', false, true), act('Cevap bekleyen soru', (S.sync.trendyol || {}).qnaWaiting || 0, 'tab', 'questions', true, true));
   if (hp === 'shopify') { const w = addrProb(); A1.push(act('Sürat sorunlu adres', w, 'tab', 'addr', true, true), act('Sürat takip no bekleyen', nw2.srWait || 0, 'tab', 'addr', !!nw2.srStuck, !!nw2.srStuck)); }
-  if (hp !== 'shopify') A1.push(act('Tükenen ürün', ps.filter(p => p.qty <= 0 && !p.mto && !p.hideOut).length, 'home-stock', 'zero', true, true), act('Stoğu azalan', low, 'home-stock', 'low'));
+  if (hp === 'kristal') { const K = S.kbp && S.kbp.ok ? S.kbp : null; A1.push(act('Hazırlanacak sipariş', K ? K.pend || 0 : 0, 'kbp-open', '', true, true)); }
+  if (hp !== 'shopify' && hp !== 'kristal') A1.push(act('Tükenen ürün', ps.filter(p => p.qty <= 0 && !p.mto && !p.hideOut).length, 'home-stock', 'zero', true, true), act('Stoğu azalan', low, 'home-stock', 'low'));
   h += `<div class="card h-act"><h3 style="margin:0">Aksiyonlar</h3>${conn}<div class="act-grid">${A1.join('')}</div></div>`;
   // Kısayollar: sık kullanılan işlemler
   const sc = (label, icon, a, id, blink) => `<button class="act sc${blink ? ' blink' : ''}"${blink ? bl() : ''} data-act="${a}"${id ? ` data-id="${id}"` : ''}><span class="n" style="color:var(--accent)"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icon}</svg></span><span class="l">${label}</span></button>`;
@@ -5596,6 +5606,7 @@ document.addEventListener('click', async e => {
     case 'ret-shape': openSheet('ret-shape'); break;
     case 'hk-eye': hkHidden(!hkHidden()); render(); break;
     case 'hk-pg': homePg(id); render(); break;
+    case 'kbp-open': window.open('https://kristalbardak.xyz', '_blank', 'noopener'); break;
     case 'labels': openSheet('labels', {sel: new Set()}); break;
     case 'pt-link': await ptLink(id, 'match', b.dataset.no); break;
     case 'pt-linkin': { const v = String((document.getElementById(b.dataset.in) || {}).value || '').replace(/\D/g, ''); if (!v) { toast('Sipariş numarasını yaz.', true); break; } await ptLink(id, 'match', v); break; }
