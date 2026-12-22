@@ -2426,6 +2426,7 @@ function bsAddrHtml(A){ const B = S.bsa = S.bsa || {}; bsLoad(false); if (A.view
   const ST = {processing: 'Yeni', 'on-hold': 'Beklemede', kargoda: 'Kargolandı', completed: 'Teslim edildi', teslimsiz: 'Teslim alınmadı', iade: 'İade edildi', refunded: 'İade edildi', cancelled: 'İptal'};
   const addrCol = A.view === 'bad' || A.view === 'pending';
   h += `<div class="small muted" style="margin:0 0 10px">${fmtN(L.length)} sipariş${B.at ? ' · ' + esc(new Date(B.at).toLocaleTimeString('tr-TR', {hour: '2-digit', minute: '2-digit'})) : ''}</div>`;
+  if (A.view === 'iyol' || A.view === 'iin') h += `<button class="btn primary" type="button" data-act="retscan-open" style="width:100%;margin:0 0 12px;padding:14px;font-size:16px">📷 İade teslim al</button>`;
   if (A.view === 'pending' && L.length) h += `<div class="row" style="gap:8px;flex-wrap:wrap;margin:0 0 10px;align-items:center"><button class="btn primary" data-act="bs-ship" data-id="bulk" ${B.shipBusy ? 'disabled' : ''}>${B.shipBusy === 'bulk' ? 'Kargoya veriliyor… ' + esc(B.shipProg || '') : `🚚 Hepsini kargoya ver (${fmtN(L.length)})`}</button><span class="small muted">Sürat kapıda ödeme carisi · kod BS + sipariş no · etiketler hemen açılır · Beş Site panelinde "Kargolanmayı bekliyor"a geçer</span></div>`;
   if (!L.length) return h + `<div class="panel empty"><h4>Sipariş yok</h4></div>`;
   h += `<div class="tbl-wrap" style="margin-bottom:14px"><table class="t"><thead><tr><th>Sipariş</th><th>Müşteri</th>${addrCol ? '<th>Adres</th>' : ''}<th>Sürat</th><th class="r">Tutar</th></tr></thead><tbody>`;
