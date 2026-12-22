@@ -1381,34 +1381,13 @@ function lblSetLines(lines){ const byCode = new Map(); for (const x of S.product
   return out; }
 /* Beş Site etiket logoları: her site için simge + ad (siyah-beyaz baskı) */
 const BS_LOGO = new Map(), BS_DOM = {'Erişte Makinası': 'eristemakinasi.com', 'Patates Dilimleyici': 'patatesezici.com', 'Basmalı Çırpıcı': 'basmalicirpici.com', 'Tava Tutucu': 'tavatutucu.com', 'Kollu Rende': 'kollurende.com'};
-function bsLogo(name){ if (!name) return null; if (BS_LOGO.has(name)) return BS_LOGO.get(name);
+function bsLogo(name){ if (!name) return null; if (BS_LOGO.has(name)) return BS_LOGO.get(name); /* tek logo: "5 Site"; altında siparişin geldiği site */
   const W = 900, H = 352, cv = document.createElement('canvas'); cv.width = W; cv.height = H; const c = cv.getContext('2d');
-  c.fillStyle = '#fff'; c.fillRect(0, 0, W, H); const cx = 176, cy = 176;
-  c.fillStyle = '#000'; c.beginPath(); c.arc(cx, cy, 166, 0, Math.PI * 2); c.fill();
-  c.strokeStyle = '#fff'; c.fillStyle = '#fff'; c.lineWidth = 16; c.lineCap = 'round'; c.lineJoin = 'round';
-  const L = (pts) => { c.beginPath(); c.moveTo(pts[0], pts[1]); for (let i = 2; i < pts.length; i += 2) c.lineTo(pts[i], pts[i + 1]); c.stroke(); };
-  const n = trFold(name);
-  if (/eriste/.test(n)) { /* makarna makinesi: gövde, kol, çıkan erişteler */
-    c.strokeRect(86, 78, 150, 92); L([236, 124, 278, 124, 278, 80]); c.beginPath(); c.arc(278, 72, 12, 0, 7); c.fill();
-    for (let i = 0; i < 4; i++) { const x = 106 + i * 36; c.beginPath(); c.moveTo(x, 172); c.bezierCurveTo(x - 16, 205, x + 16, 230, x, 268); c.stroke(); } }
-  else if (/patates/.test(n)) { /* patates ve dilimler */
-    c.save(); c.translate(cx - 10, cy); c.rotate(-0.35); c.beginPath(); c.ellipse(0, 0, 104, 74, 0, 0, Math.PI * 2); c.stroke(); c.restore();
-    c.lineWidth = 10; for (const dx of [-40, 0, 40]) L([cx - 10 + dx + 18, cy - 70, cx - 10 + dx - 18, cy + 70]); c.lineWidth = 16;
-    for (const [x, y] of [[cx + 70, cy - 70], [cx + 96, cy - 44]]) { c.beginPath(); c.arc(x, y, 8, 0, 7); c.fill(); } }
-  else if (/cirpici/.test(n)) { /* basmalı çırpıcı: sap ve teller */
-    L([cx, 300, cx, 214]); c.lineWidth = 22; L([cx, 300, cx, 250]); c.lineWidth = 12;
-    for (const rx of [22, 46, 70]) { c.beginPath(); c.ellipse(cx, 126, rx, 90, 0, 0, Math.PI * 2); c.stroke(); } c.lineWidth = 16; }
-  else if (/tava/.test(n)) { /* tava ve sap, tutucu yay */
-    c.beginPath(); c.arc(cx - 26, cy + 14, 86, 0, Math.PI * 2); c.stroke(); c.lineWidth = 26; L([cx + 40, cy - 46, cx + 112, cy - 116]); c.lineWidth = 10;
-    c.beginPath(); for (let i = 0; i <= 40; i++) { const t = i / 40, x = cx - 100 + t * 150, y = cy + 116 + Math.sin(t * Math.PI * 5) * 10; i ? c.lineTo(x, y) : c.moveTo(x, y); } c.stroke(); c.lineWidth = 16; }
-  else { /* kollu rende: tambur, delikler, kol */
-    c.strokeRect(80, 104, 150, 132); for (let r = 0; r < 3; r++) for (let k = 0; k < 4; k++) { c.beginPath(); c.arc(106 + k * 33, 136 + r * 34, 7, 0, 7); c.fill(); }
-    L([230, 170, 282, 170, 282, 96]); c.beginPath(); c.arc(282, 86, 14, 0, 7); c.fill(); L([110, 236, 96, 290]); L([200, 236, 214, 290]); }
-  c.fillStyle = '#000'; c.textBaseline = 'alphabetic'; const words = name.split(' '), l1 = words[0], l2 = words.slice(1).join(' ');
-  const fit = (t, size, maxW) => { let sz = size; c.font = `700 ${sz}px Helvetica, Arial, sans-serif`; while (c.measureText(t).width > maxW && sz > 30) { sz -= 2; c.font = `700 ${sz}px Helvetica, Arial, sans-serif`; } return sz; };
-  const tx = 372, mw = W - tx - 12, s1 = fit(l1, 104, mw), s2 = l2 ? fit(l2, 104, mw) : 0, sz = Math.min(s1, s2 || s1);
-  c.font = `700 ${sz}px Helvetica, Arial, sans-serif`; if (l2) { c.fillText(l1, tx, 150); c.fillText(l2, tx, 150 + sz * 1.0); } else c.fillText(l1, tx, 200);
-  c.font = `400 34px Helvetica, Arial, sans-serif`; c.fillText(BS_DOM[name] || '', tx + 2, 330);
+  c.fillStyle = '#fff'; c.fillRect(0, 0, W, H); const cx = 170, cy = 170;
+  c.fillStyle = '#000'; c.beginPath(); c.arc(cx, cy, 160, 0, Math.PI * 2); c.fill();
+  c.fillStyle = '#fff'; c.textAlign = 'center'; c.textBaseline = 'middle'; c.font = '800 250px Helvetica, Arial, sans-serif'; c.fillText('5', cx, cy + 12);
+  c.textAlign = 'left'; c.textBaseline = 'alphabetic'; c.fillStyle = '#000'; c.font = '800 170px Helvetica, Arial, sans-serif'; c.fillText('Site', 362, 215);
+  let sz = 46; const t = name + (BS_DOM[name] ? ' · ' + BS_DOM[name] : ''); c.font = `500 ${sz}px Helvetica, Arial, sans-serif`; while (c.measureText(t).width > W - 370 && sz > 26) { sz -= 2; c.font = `500 ${sz}px Helvetica, Arial, sans-serif`; } c.fillText(t, 366, 300);
   const im = new Image(); im.src = cv.toDataURL('image/png'); BS_LOGO.set(name, im); return im; }
 async function suratPrint(list){
   const w = 100, h = 150, per = 6; // Sürat etiketi 100×150: 1. sayfada en çok 4, sonrakilerde 6 ürün
