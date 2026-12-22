@@ -386,7 +386,7 @@ async function kpProfit(env, from, to, withOrders) {
   return out;
 }
 // Kristal Bardak Meta reklam harcaması: Windsor üzerinden yarım saatte bir, son 7 gün (Kristal Bardak veritabanına yazılır)
-const KP_META_ACC = '2765195297208876', KP_META_START = '2026-11-24';
+const KP_META_ACC = '2765195297208876', KP_META_START = '2026-11-24', LH_META_ACC = '1655131319508758', LH_META_START = '2026-12-19'; // Lilya Home Meta → Shopify kârı (19.12'den önce elle 'Facebook' gideri olarak girildi)
 async function kpAdsSync(env, force) {
   let key = String(env.WINDSOR_KEY || '').trim(); const mk = /api_key=([^&\s]+)/.exec(key); if (mk) key = mk[1];
   if (!key || !env.KDB) return { ok: false, msg: 'WINDSOR_KEY tanımlı değil.' };
@@ -397,11 +397,14 @@ async function kpAdsSync(env, force) {
     const r = await fetch(`https://connectors.windsor.ai/facebook?date_from=${since}&date_to=${today}&fields=date,account_id,account_currency,spend&api_key=${encodeURIComponent(key)}`, { signal: AbortSignal.timeout(60000) });
     const j = await r.json().catch(() => null), data = j && Array.isArray(j.data) ? j.data : null;
     if (!r.ok || !data) res = { ok: false, msg: 'Windsor hatası: ' + String((j && (j.error || j.message || j.detail)) || 'HTTP ' + r.status).split(key).join('***').slice(0, 200) };
-    else { const rows = data.filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d.date || '') && d.date >= KP_META_START && d.date <= today && (!d.account_id || String(d.account_id).replace(/\D/g, '') === KP_META_ACC));
+    else { const lh = {}; for (const d of data) if (String(d.account_id || '').replace(/\D/g, '') === LH_META_ACC && /^\d{4}-\d{2}-\d{2}$/.test(d.date || '') && d.date >= LH_META_START && d.date <= today && (!d.account_currency || d.account_currency === 'TRY')) { const x = Number(d.spend); if (Number.isFinite(x) && x >= 0) lh[d.date] = (lh[d.date] || 0) + x; }
+      const lhSt = Object.keys(lh).map(dt => env.DB.prepare(`INSERT INTO ad_spend(day,channel,amount,source,updated_at) VALUES(?1,'shopify',?2,'windsor',?3) ON CONFLICT(day,channel) DO UPDATE SET amount=excluded.amount, source=excluded.source, updated_at=excluded.updated_at`).bind(dt, kpR2(lh[dt]), iso()));
+      if (lhSt.length) { const prev = (await env.DB.prepare(`SELECT day, amount FROM ad_spend WHERE channel='shopify' AND day >= ?1`).bind(since).all()).results || [], chg = Object.keys(lh).some(dt => { const p = prev.find(x => x.day === dt); return !p || Math.abs(p.amount - kpR2(lh[dt])) >= 0.01; }); await env.DB.batch(chg ? [...lhSt, REV(env)] : lhSt); }
+      const rows = data.filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d.date || '') && d.date >= KP_META_START && d.date <= today && String(d.account_id || '').replace(/\D/g, '') === KP_META_ACC);
       if (rows.some(d => d.account_currency && d.account_currency !== 'TRY')) res = { ok: false, msg: 'Reklam hesabı para birimi TL değil; yazılmadı.' };
       else { const by = {}; for (const d of rows) { const x = Number(d.spend); if (Number.isFinite(x) && x >= 0) by[d.date] = (by[d.date] || 0) + x; }
         let sum = 0; const st = Object.keys(by).map(dt => { const v = kpR2(by[dt]); sum += v; return env.KDB.prepare('INSERT INTO ad_spend(date,amount_tl) VALUES(?,?) ON CONFLICT(date) DO UPDATE SET amount_tl=excluded.amount_tl').bind(dt, v); });
-        if (st.length) await env.KDB.batch(st); res = { ok: true, msg: `${st.length} gün güncellendi (${since} – ${today}), toplam ${kpR2(sum)} TL` }; } }
+        if (st.length) await env.KDB.batch(st); res = { ok: true, msg: `Kristal: ${st.length} gün, ${kpR2(sum)} TL · Lilya (Shopify): ${Object.keys(lh).length} gün, ${kpR2(Object.values(lh).reduce((a, b) => a + b, 0))} TL (${since} – ${today})` }; } }
   } catch (e) { res = { ok: false, msg: 'Windsor sunucusuna ulaşılamadı.' }; }
   await setSetting(env, 'kp_ads_last', JSON.stringify({ at: Date.now(), ...res })); return res;
 }
