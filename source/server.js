@@ -504,6 +504,40 @@ function bsRow(o) { const M = (k) => { const m = (o.meta_data || []).find(x => x
   return { id: o.id, site: M('_bs_site') || o.created_via || '', at: o.date_created, status: o.status, name: [a.first_name, a.last_name].filter(Boolean).join(' '), phone: a.phone || (o.billing || {}).phone || '', il: /^TR\d\d$/.test(a.state || '') ? Number(a.state.slice(2)) : 0, ilce: a.city || '', addr: [a.address_1, a.address_2].filter(Boolean).join(' '), mah: M('_bs_mahalle'),
     items: (o.line_items || []).map(i => ({ n: i.name, sku: i.sku, q: i.quantity })), total: Number(o.total) || 0, odeme: M('_bs_odeme') || (o.payment_method === 'cod' ? 'nakit' : o.payment_method), uyari: M('_bs_uyari'), note: o.customer_note || '',
     k: { kod: M('_bs_kargo_kod'), takip: M('_bs_kargo_takip'), durum: M('_bs_kargo_durum'), yer: M('_bs_kargo_yer'), tur: M('_bs_kargo_tur'), tutar: Number(M('_bs_kargo_tutar')) || 0, iade: M('_bs_kargo_iade'), neden: M('_bs_kargo_neden'), bakildi: Number(M('_bs_kargo_bakildi')) || 0 } }; }
+/* Beş Site kârı: Shopify'ın anlaşmalı Sürat + kapıda ödeme modeliyle (ürün maliyeti eşlenen Backstage ürününden; Sürat gerçek ücreti takip no ile, yoksa tarife + posta vergisi + kapıda ödeme bedeli; teslim edilemeyen / iade: satış 0, gidiş + iade fark faturası zarar). Reklam: ad_spend channel='bessite'. */
+const bsB = () => ({ orders: 0, revenue: 0, sale: 0, product: 0, cargo: 0, ret: 0, ads: 0, profit: 0, cancelled: 0, delivered: 0, in_transit: 0, pending: 0, returning: 0, returned: 0, real: 0, nocost: 0 });
+async function bsProfit(env, from, to, withOrders) {
+  if (!BS_CACHE.list || Date.now() - BS_CACHE.at > 45000) { const e = await SELF_BS_LIST(env); if (e && !BS_CACHE.list) throw new Error(e); }
+  const fee = await loadFees(env), M = await bsMap(env), keys = [...new Set(Object.values(M).map(v => v && v.k).filter(Boolean))];
+  const PR = new Map((keys.length ? await selectIn(env, 'SELECT key, cost, desi, desi_m FROM products', 'key', keys) : []).map(r => [r.key, r]));
+  const L = (BS_CACHE.list || []).filter(o => { const d = String(o.at || '').slice(0, 10); return d >= from && d <= to; });
+  const tk = [...new Set(L.map(o => o.k && o.k.takip).filter(Boolean))], SC = new Map((tk.length ? await selectIn(env, 'SELECT * FROM sr_cost', 'tracking', tk) : []).map(r => [r.tracking, r]));
+  let RET = new Set(); try { RET = new Set(((await env.DB.prepare('SELECT id FROM bs_ret').all()).results || []).map(r => r.id)); } catch (e) {}
+  const ads = (await env.DB.prepare(`SELECT day, amount FROM ad_spend WHERE channel='bessite' AND day >= ?1 AND day <= ?2`).bind(from, to).all()).results || [];
+  const total = bsB(), days = {}; for (let d = from; d <= to; d = kpAdd(d, 1)) days[d] = bsB(); const outO = [];
+  for (const o of L) { const day = String(o.at).slice(0, 10), bs = [total, days[day]].filter(Boolean);
+    if (['cancelled', 'refunded'].includes(o.status) && !RET.has(o.id)) { for (const b of bs) b.cancelled++; if (withOrders) outO.push({ id: o.id, at: o.at, name: o.name, site: o.site, items: o.items, total: o.total, status: o.status, net: 0 }); continue; }
+    const st = RET.has(o.id) || o.status === 'iade' ? 'returned' : o.status === 'teslimsiz' ? 'returning' : o.status === 'completed' ? 'delivered' : o.status === 'kargoda' ? 'in_transit' : 'pending';
+    let d = 0, miss = 0, product = 0, nocost = false; for (const i of o.items || []) { const pr = PR.get(M[i.sku] && M[i.sku].k), q = Number(i.q) || 1, dz = pr && Number(pr.desi_m) > 0 ? Number(pr.desi_m) : pr && Number(pr.desi) > 0 ? Number(pr.desi) : null; if (!dz) { miss++; d += q; } else d += dz * q; if (pr && pr.cost != null) product += Number(pr.cost) * q; else nocost = true; }
+    const gross = Number(o.total) || 0, sc = SC.get(o.k && o.k.takip), real = !!(sc && sc.cost !== null && sc.cost > 0), desi = sc && sc.desi !== null && sc.desi !== undefined ? Math.ceil(sc.desi) : dRound(d), di = String(o.at) + '+03:00';
+    const base = real ? r2(sc.cost) : r2(suratDirectPrice(desi) * (1 + SURAT_POST_TAX) + srSmsFor(fee, di, true));
+    let sale = 0, cargo = 0, ret = 0; const und = st === 'returned' || st === 'returning' || !!(sc && sc.undelivered);
+    if (und) { const out = real ? base : r2((suratDirectPrice(desi) + suratDirectCod(gross)) * (1 + SURAT_POST_TAX) + srSmsFor(fee, di, true)); ret = r2(out + srRetFark(desi)); product = 0; }
+    else { sale = gross; cargo = r2(base + (!(real && sc.cost_all) ? suratDirectCod(gross) : 0)); product = r2(product); }
+    const net = r2(sale - product - cargo - ret);
+    for (const b of bs) { b.orders++; b.revenue += und ? 0 : gross; b.sale += sale; b.product += product; b.cargo += cargo; b.ret += ret; b.profit += net; b[st]++; if (real) b.real++; if (nocost) b.nocost++; }
+    if (withOrders) outO.push({ id: o.id, at: o.at, name: o.name, site: o.site, items: o.items, total: gross, status: o.status, st, real, desi, miss, nocost, e: { sale, product, cargo, ret, net } }); }
+  for (const a of ads) { const v = Number(a.amount) || 0; total.ads += v; total.profit -= v; if (days[a.day]) { days[a.day].ads += v; days[a.day].profit -= v; } }
+  const fin = (b) => { for (const k in b) b[k] = r2(b[k]); b.margin = b.revenue ? r2(b.profit / b.revenue * 100) : null; return b; }; fin(total); for (const k in days) fin(days[k]);
+  const out = { from, to, total, days }; if (withOrders) out.orders = outO.sort((a, b) => String(b.at).localeCompare(String(a.at))); return out; }
+async function bsPanel(env) {
+  const today = kpToday(), ym = today.slice(0, 7), pmStart = new Date(Date.UTC(+ym.slice(0, 4), +ym.slice(5, 7) - 2, 1)).toISOString().slice(0, 10), d59 = kpAdd(today, -59), from = pmStart < d59 ? pmStart : d59;
+  try { const P = await bsProfit(env, from, today, true);
+    const sum = (f, t) => { const o = { revenue: 0, profit: 0, ads: 0, n: 0 }; for (const d in P.days) if (d >= f && d <= t) { o.revenue += P.days[d].revenue; o.profit += P.days[d].profit; o.ads += P.days[d].ads; o.n += P.days[d].orders; } o.revenue = r2(o.revenue); o.profit = r2(o.profit); o.ads = r2(o.ads); o.margin = o.revenue ? o.profit / o.revenue * 100 : null; return o; };
+    const dom = +today.slice(8, 10), last = new Date(Date.UTC(+ym.slice(0, 4), +ym.slice(5, 7) - 1, 0)).getUTCDate(), pmEnd = pmStart.slice(0, 8) + String(Math.min(dom, last)).padStart(2, '0');
+    const pend = (BS_CACHE.list || []).filter(o => ['processing', 'on-hold'].includes(o.status) && !(o.k && o.k.kod)).length;
+    return { ok: true, at: Date.now(), recent: (P.orders || []).slice(0, 14).map(o => ({ id: o.id, at: o.at, name: o.name, site: o.site, items: o.items, total: o.total, status: o.status, net: o.e ? o.e.net : 0 })), today: sum(today, today), ys: sum(kpAdd(today, -1), kpAdd(today, -1)), month: sum(ym + '-01', today), pm: sum(pmStart, pmEnd), d30: sum(kpAdd(today, -29), today), p30: sum(kpAdd(today, -59), kpAdd(today, -30)), pend };
+  } catch (e) { return { ok: false, err: String(e.message || e) }; } }
 const BS_SITE_AD = { 'eristemakinasi.com': 'Erişte Makinası', 'patatesezici.com': 'Patates Dilimleyici', 'basmalicirpici.com': 'Basmalı Çırpıcı', 'tavatutucu.com': 'Tava Tutucu', 'kollurende.com': 'Kollu Rende' };
 async function wcApi(env, path, opt = {}) {
   if (!env.WC_KEY || !env.WC_SECRET) return { ok: false, error: 'WC_KEY/WC_SECRET tanımlı değil' };
@@ -3202,8 +3236,8 @@ const P_DEPO = new Set(['/api/sync', '/api/products/lookup', '/api/products/scan
   '/api/shorder/create', '/api/shorder/products']);
 const P_DEPO_CONN = new Set(['/api/settings', '/api/export', '/api/restore', '/api/ingest/orders', '/api/ingest/products', '/api/shopify/push', '/api/shopify/products', '/api/shopify/sync', '/api/shopify/pause',
   '/api/bk/status', '/api/bk/sample', '/api/bk/sync', '/api/surat/mode', '/api/surat/settings', '/api/surat/diag', '/api/surat/probe', '/api/surat/schema', '/api/surat/trackdiag', '/api/finance/sync', '/api/trendyol/products-now', '/api/desi/set', '/api/audit/start', '/api/audit/fix']); // Bağlantılar & yedek (depoya kapalı)
-const P_DEPO_NO = new Set(['/api/home', '/api/bs/raw', '/api/bs/map', '/api/kp/owner', '/api/kbpanel', '/api/kbp/profit', '/api/kbp/adsync', '/api/profit', '/api/reports', '/api/reports/products', '/api/reports/rebuild', '/api/orders/prof', '/api/orders/profdet', '/api/pricing', '/api/costs', '/api/costs/reset', '/api/ads', '/api/retcargo/analysis', '/api/undcargo/analysis', '/api/desi/status']);
-const P_READ = new Set(['/api/home', '/api/kbpanel', '/api/kbp/profit', '/api/profit', '/api/orders/page', '/api/orders/get', '/api/orders/customer', '/api/orders/search', '/api/orders/prof', '/api/orders/profdet', '/api/reports', '/api/reports/products',
+const P_DEPO_NO = new Set(['/api/home', '/api/bs/raw', '/api/bs/map', '/api/bspanel', '/api/bsp/profit', '/api/kp/owner', '/api/kbpanel', '/api/kbp/profit', '/api/kbp/adsync', '/api/profit', '/api/reports', '/api/reports/products', '/api/reports/rebuild', '/api/orders/prof', '/api/orders/profdet', '/api/pricing', '/api/costs', '/api/costs/reset', '/api/ads', '/api/retcargo/analysis', '/api/undcargo/analysis', '/api/desi/status']);
+const P_READ = new Set(['/api/home', '/api/kbpanel', '/api/kbp/profit', '/api/bspanel', '/api/bsp/profit', '/api/profit', '/api/orders/page', '/api/orders/get', '/api/orders/customer', '/api/orders/search', '/api/orders/prof', '/api/orders/profdet', '/api/reports', '/api/reports/products',
   '/api/pay/list', '/api/cari/list', '/api/cari/get', '/api/cari/merges', '/api/cari/imports', '/api/qna/list', '/api/shaddr/list', '/api/shaddr/transit', '/api/shaddr/shipped', '/api/srret/list',
   '/api/surat/status', '/api/shopify/status', '/api/products/listings', '/api/products/pending', '/api/products/merges', '/api/products/scan-index', '/api/products/lookup', '/api/pricing', '/api/audit',
   '/api/tycari/recon', '/api/srcari/summary', '/api/srcari/ko', '/api/srcari/recon', '/api/paytr/status', '/api/paytr/recon', '/api/bk/status', '/api/inspect/list', '/api/labels/pending', '/api/outlists/list',
@@ -4122,6 +4156,9 @@ async function api(req, env, path, ctx) {
     const now = Date.now(); if (!BS_CACHE.list || body.force || now - BS_CACHE.at > 45000) { const e = await SELF_BS_LIST(env); if (e) return bad(e, 502); }
     const lb = (await env.DB.prepare('SELECT id FROM bs_ship').all()).results.map(r => r.id); let rt = []; try { rt = (await env.DB.prepare('SELECT id FROM bs_ret').all()).results.map(r => r.id); } catch (e) {}
     return json({ ok: true, at: BS_CACHE.at, orders: BS_CACHE.list, labels: lb, rets: rt, map: await bsMap(env) }); }
+  if (path === '/api/bspanel') return json(await bsPanel(env));
+  if (path === '/api/bsp/profit') { const f = String(body.from || ''), t = String(body.to || ''); if (!/^\d{4}-\d{2}-\d{2}$/.test(f) || !/^\d{4}-\d{2}-\d{2}$/.test(t) || f > t) return bad('Tarih aralığı geçersiz.');
+    try { return json({ ok: true, ...(await bsProfit(env, f, t, true)) }); } catch (e) { return bad(String(e.message || e)); } }
   if (path === '/api/bs/map') { // Beş Site ürünü ↔ Backstage stok ürünü
     const M = await bsMap(env); if (body.sku) { const sku = String(body.sku).slice(0, 60), k = String(body.key || '');
       if (k) { if (!(await env.DB.prepare('SELECT 1 FROM products WHERE key=?1').bind(k).first())) return bad('Ürün bulunamadı.'); if (!M[sku] || M[sku].k !== k) M[sku] = { k, from: new Date(Date.now() + 3 * 3600000).toISOString().slice(0, 19).replace('T', ' ') }; if (body.name) M[sku].name = String(body.name).slice(0, 120); } else delete M[sku];
