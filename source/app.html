@@ -174,8 +174,8 @@ input,textarea,select,option,.mono,.sheet[data-type="product"] .sheet-h h2,.shee
 @keyframes pspin{to{transform:rotate(360deg)}} /* bilgisayarda alt çubuğun iki yanındaki büyük kısayollar */
 @media (max-width:720px){
   .tabs{display:none}
-  .bnav{display:grid;grid-template-columns:repeat(5,1fr);gap:4px;position:fixed;left:14px;right:14px;bottom:calc(10px + env(safe-area-inset-bottom,0px));z-index:20;background:var(--surface);border:1px solid var(--line);border-radius:22px;box-shadow:0 10px 30px rgba(16,40,30,.18);padding:6px}
-  .bnav button{border:0;background:none;display:flex;flex-direction:column;align-items:center;gap:3px;font-size:11.5px;font-weight:600;color:var(--ink-3);padding:7px 0;cursor:pointer;position:relative;border-radius:16px}
+  .bnav{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:2px;position:fixed;left:14px;right:14px;bottom:calc(10px + env(safe-area-inset-bottom,0px));z-index:20;background:var(--surface);border:1px solid var(--line);border-radius:22px;box-shadow:0 10px 30px rgba(16,40,30,.18);padding:6px}
+  .bnav button{border:0;background:none;display:flex;flex-direction:column;align-items:center;gap:3px;font-size:10.5px;white-space:nowrap;overflow:hidden;min-width:0;font-weight:600;color:var(--ink-3);padding:7px 0;cursor:pointer;position:relative;border-radius:16px}
   .bnav button svg{width:22px;height:22px}
   .bnav button[aria-current="page"]{color:var(--accent);background:var(--accent-soft)}
   .bnav .dot{position:absolute;top:2px;left:calc(50% + 8px);min-width:16px;height:16px;border-radius:8px;background:var(--warn);color:var(--surface);font-size:10px;line-height:16px;text-align:center;padding:0 4px}
@@ -448,7 +448,7 @@ body:not([data-tab="home"]) #ticker,body:not([data-tab="home"]) #wx{display:none
 #hdr-actions{margin-left:auto}
 .tabs{display:none} /* üst sekmeler yok: bölümler soldaki ☰ menüsünden */
 /* alt çubuk (telefondaki gibi): ortada, sabit */
-.bnav{display:grid;grid-template-columns:repeat(5,1fr);gap:6px;position:fixed;left:50%;transform:translateX(-50%);width:min(620px,calc(100% - 48px));bottom:14px;z-index:20;background:var(--surface);border:1px solid var(--line);border-radius:22px;box-shadow:0 10px 30px rgba(16,40,30,.18);padding:6px;box-sizing:border-box}
+.bnav{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:6px;position:fixed;left:50%;transform:translateX(-50%);width:min(620px,calc(100% - 48px));bottom:14px;z-index:20;background:var(--surface);border:1px solid var(--line);border-radius:22px;box-shadow:0 10px 30px rgba(16,40,30,.18);padding:6px;box-sizing:border-box}
 .bnav button{border:0;background:none;display:flex;flex-direction:column;align-items:center;gap:3px;font-size:12px;font-weight:600;color:var(--ink-3);padding:7px 0;cursor:pointer;position:relative;border-radius:16px}
 .bnav button:hover{background:var(--surface-2)}
 .bnav button svg{width:22px;height:22px}
