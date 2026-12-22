@@ -416,11 +416,13 @@ const KP_PKEY = { kristal: 'p-L~130~LYAHOME1731', elmas: 'p-KB-ELMAS' };
 async function kpStockSync(env) {
   if (!env.KDB) return; const from = await getSetting(env, 'kp_stock_from'); if (!from) return;
   await env.DB.prepare('CREATE TABLE IF NOT EXISTS kp_stock(oid INTEGER PRIMARY KEY, e INTEGER, k INTEGER, at TEXT)').run();
-  const rows = (await env.KDB.prepare(`SELECT o.id, o.status, o.qty_elmas, o.qty_kristal FROM orders o WHERE EXISTS (SELECT 1 FROM order_log l WHERE l.order_id=o.id AND l.to_status='kargoda' AND l.ts >= ?)`).bind(from).all()).results || [];
+  // başlangıçtan sonra kargoya verilenler + başlangıçtan önce kargoya verilip sonra depoya dönen / iptal edilenler (sayımda zaten çıkmış sayılırlar)
+  const rows = (await env.KDB.prepare(`SELECT o.id, o.status, o.qty_elmas, o.qty_kristal, NOT EXISTS (SELECT 1 FROM order_log l WHERE l.order_id=o.id AND l.to_status='kargoda' AND l.ts >= ?1) pre FROM orders o
+    WHERE EXISTS (SELECT 1 FROM order_log l WHERE l.order_id=o.id AND l.to_status='kargoda' AND l.ts >= ?1) OR (EXISTS (SELECT 1 FROM order_log l WHERE l.order_id=o.id AND l.to_status IN ('iade_depoda','iptal') AND l.ts >= ?1) AND EXISTS (SELECT 1 FROM order_log l WHERE l.order_id=o.id AND l.to_status='kargoda' AND l.ts < ?1))`).bind(from).all()).results || [];
   if (!rows.length) return;
   const done = new Map(((await env.DB.prepare('SELECT oid, e, k FROM kp_stock').all()).results || []).map(r => [r.oid, r])), st = [];
   for (const o of rows) {
-    const on = ['kargoda', 'teslim', 'iade_yolda'].includes(o.status), we = on ? (o.qty_elmas || 0) : 0, wk = on ? (o.qty_kristal || 0) : 0, d = done.get(o.id) || { e: 0, k: 0 };
+    const on = ['kargoda', 'teslim', 'iade_yolda'].includes(o.status), we = on ? (o.qty_elmas || 0) : 0, wk = on ? (o.qty_kristal || 0) : 0, d = done.get(o.id) || (o.pre ? { e: o.qty_elmas || 0, k: o.qty_kristal || 0 } : { e: 0, k: 0 });
     const de = we - d.e, dk = wk - d.k; if (!de && !dk) continue;
     const note = `Kristal Bardak #${o.id}${on ? '' : o.status === 'iade_depoda' ? ' · iade depoya ulaştı' : ' · iptal'}`;
     if (de) st.push(...changeQty(env, KP_PKEY.elmas, -de, { type: de > 0 ? 'out' : 'in', channel: 'kristal', note }));
@@ -428,6 +430,42 @@ async function kpStockSync(env) {
     st.push(env.DB.prepare('INSERT INTO kp_stock(oid, e, k, at) VALUES(?1,?2,?3,?4) ON CONFLICT(oid) DO UPDATE SET e=excluded.e, k=excluded.k, at=excluded.at').bind(o.id, we, wk, iso()));
   }
   if (st.length) { st.push(REV(env)); for (let i = 0; i < st.length; i += 90) await env.DB.batch(st.slice(i, i + 90)); }
+}
+async function kpOwner(env) { try { return ((await env.KDB.prepare("SELECT v FROM meta WHERE k='kargo_owner'").first()) || {}).v || ''; } catch (e) { return ''; } }
+// Sürat takibinden Kristal Bardak siparişine: kargoda / şubede / teslim / iade, gerçek ücret ve desi (Backstage'in Sürat verisi → KDB)
+async function kpSrBack(env) {
+  if (!env.KDB || (await kpOwner(env)) !== 'backstage') return 0;
+  const { results: R } = await env.DB.prepare(`SELECT s.gid, s.ref, s.order_no, s.tracking, s.track_msg, s.live_durum, s.live_yer, s.live_teslim, s.live_und, s.at, c.cost, c.desi, c.teslim, c.undelivered,
+      (SELECT fee FROM sr_ret r WHERE r.no = replace(s.order_no,'KB','') ORDER BY r.at DESC LIMIT 1) rfee, (SELECT 1 FROM sr_ret r WHERE r.no = replace(s.order_no,'KB','') LIMIT 1) ret, (SELECT 1 FROM sr_ret_in i WHERE i.no = replace(s.order_no,'KB','') LIMIT 1) rin
+    FROM sr_ship s LEFT JOIN sr_cost c ON c.no = replace(s.order_no,'KB','') WHERE s.gid LIKE 'kb:KB7%' AND COALESCE(s.mode,'') <> 'manual' AND s.at = (SELECT MAX(at) FROM sr_ship t WHERE t.gid = s.gid)`).all();
+  if (!R.length) return 0;
+  const ids = R.map(r => kpIdOf(r.gid)).filter(Boolean), cur = new Map();
+  for (let i = 0; i < ids.length; i += 90) { const part = ids.slice(i, i + 90); for (const o of ((await env.KDB.prepare(`SELECT id, status, status_date, tracking_no, bk_status, sr_fee, sr_desi, sr_ifee, sr_teslim, sr_sube_at FROM orders WHERE id IN (${part.map(() => '?').join(',')})`).bind(...part).all()).results || [])) cur.set(o.id, o); }
+  const ts = new Date(Date.now() + 3 * 3600000).toISOString().slice(0, 19).replace('T', ' '), st = [];
+  for (const r of R) { const id = kpIdOf(r.gid), o = cur.get(id); if (!o || o.status === 'iptal' || ['yeni', 'hazirlaniyor'].includes(o.status)) continue;
+    const und = !!(r.live_und || r.undelivered), tes = r.live_teslim || r.teslim || '';
+    const ns = r.rin ? 'iade_depoda' : (und || r.ret) ? (o.status === 'iade_depoda' ? 'iade_depoda' : 'iade_yolda') : tes ? 'teslim' : 'kargoda';
+    const bs = r.tracking ? ([r.live_durum, r.live_yer].filter(Boolean).join(' - ') || 'Kargoda') : 'Gönderi kaydı açıldı';
+    const sube = o.sr_sube_at || (/teslimat ?[şs]ube|da[ğg][ıi]t[ıi]m|devir/i.test(r.live_durum || '') ? ts : null);
+    const v = { status: ns, tracking_no: r.tracking || o.tracking_no || '', bk_status: bs.slice(0, 120), sr_fee: r.cost > 0 ? r.cost : o.sr_fee, sr_desi: r.desi > 0 ? r.desi : o.sr_desi, sr_ifee: r.rfee > 0 ? r.rfee : o.sr_ifee, sr_teslim: tes ? String(tes).slice(0, 10) : o.sr_teslim, sr_sube_at: ns === 'kargoda' ? sube : o.sr_sube_at };
+    if (Object.keys(v).every(k => String(v[k] ?? '') === String(o[k] ?? ''))) continue;
+    st.push(env.KDB.prepare('UPDATE orders SET status=?2, status_date=?3, tracking_no=?4, bk_status=?5, sr_fee=?6, sr_desi=?7, sr_ifee=?8, sr_teslim=?9, sr_sube_at=?10 WHERE id=?1')
+      .bind(id, ns, ns !== o.status ? ts.slice(0, 10) : o.status_date, v.tracking_no, v.bk_status, v.sr_fee ?? null, v.sr_desi ?? null, v.sr_ifee ?? null, v.sr_teslim ?? null, v.sr_sube_at ?? null));
+    if (ns !== o.status) st.push(env.KDB.prepare('INSERT INTO order_log(order_id, ts, from_status, to_status) VALUES(?1,?2,?3,?4)').bind(id, ts, o.status, ns)); }
+  for (let i = 0; i < st.length; i += 80) await env.KDB.batch(st.slice(i, i + 80));
+  return st.length;
+}
+// Geçiş: panelin yoldaki (kargoda / iade yolunda) gönderileri Backstage'in Sürat takibine alınır
+async function kpImportShips(env) {
+  const { results: O } = await env.KDB.prepare(`SELECT * FROM orders WHERE status IN ('kargoda','iade_yolda') AND bk_id IS NOT NULL`).all(); let n = 0; const st = [];
+  for (const o of O || []) { const gid = kpGid(o.id); if (await env.DB.prepare('SELECT 1 FROM sr_ship WHERE gid=?1 LIMIT 1').bind(gid).first()) continue;
+    const addr = { name: o.customer_name, adres: o.address, il: o.city, ilce: o.district, tel: String(o.phone || '').replace(/\D/g, '').slice(-10), email: '', icerik: `${o.qty_elmas ? o.qty_elmas + 'x KB-ELMAS ' : ''}${o.qty_kristal ? o.qty_kristal + 'x KB-KRISTAL' : ''}`.trim(), codTip: o.free_reason ? 0 : 1, cod: o.free_reason ? 0 : o.amount_tl, kb: 1 };
+    const L = [['elmas', 'Kristal Bardak - Elmas', o.qty_elmas], ['kristal', 'Kristal Bardak - Kristal', o.qty_kristal]].filter(x => x[2] > 0).map(([k, nm, q]) => ({ name: nm, sku: k === 'elmas' ? 'KB-ELMAS' : 'KB-KRISTAL', qty: q, code: '', factor: 1 }));
+    const at = new Date(Date.parse(String(o.created_at).replace(' ', 'T') + '+03:00') || Date.now()).toISOString();
+    st.push(env.DB.prepare(`INSERT OR IGNORE INTO sr_ship(ref, gid, order_no, adet, desi, addr, lines, msg, at, mode, acct, tracking, track_at, fulfilled_at, printed_at) VALUES(?1,?2,?3,1,?4,?5,?6,'Kristal Panel\\'den aktarıldı',?7,'api',?8,?9,?10,?11,?7)`)
+      .bind(o.bk_id, gid, 'KB' + (KP_OFF + o.id), o.sr_desi || 5, JSON.stringify(addr), JSON.stringify(L), at, o.free_reason ? '' : 'cod', o.tracking_no || null, o.tracking_no ? iso() : null, o.tracking_no ? iso() : null)); n++; }
+  for (let i = 0; i < st.length; i += 80) await env.DB.batch(st.slice(i, i + 80));
+  return n;
 }
 async function kpStock(env) {
   const mv = (await env.KDB.prepare('SELECT model, COALESCE(SUM(qty),0) q FROM stock_moves GROUP BY model').all()).results || [];
@@ -1541,6 +1579,14 @@ async function srRetStock(env, takip, on, auto) {
   const r = await env.DB.prepare('SELECT * FROM sr_ret WHERE takip=?1').bind(takip).first(); if (!r) return { err: 'İade bulunamadı.' }; if (!r.no) return { err: 'Bu iade bir siparişe bağlı değil; önce bağla.' };
   const ex = await env.DB.prepare('SELECT * FROM sr_ret_in WHERE takip=?1').bind(takip).first();
   if (on && ex) return { err: 'Bu iade zaten stoğa eklenmiş.' }; if (!on && !ex) return { err: 'Bu iade stoğa eklenmemiş.' };
+  { const kid = kpIdOfNo(r.no); if (kid && env.KDB) { // Kristal Bardak iadesi: sipariş 'Depoya ulaştı' olur, stok Kristal stok eşitlemesiyle (tek stok) geri eklenir
+    const ko = await env.KDB.prepare('SELECT id, status, qty_elmas, qty_kristal FROM orders WHERE id=?1').bind(kid).first(); if (!ko) return { err: `Kristal Bardak #${kid} bulunamadı.` };
+    const ts = new Date(Date.now() + 3 * 3600000).toISOString().slice(0, 19).replace('T', ' '), to = on ? 'iade_depoda' : 'iade_yolda';
+    if (ko.status !== to) await env.KDB.batch([env.KDB.prepare('UPDATE orders SET status=?2, status_date=?3 WHERE id=?1').bind(kid, to, ts.slice(0, 10)), env.KDB.prepare('INSERT INTO order_log(order_id, ts, from_status, to_status) VALUES(?1,?2,?3,?4)').bind(kid, ts, ko.status, to)]);
+    const L = [['elmas', ko.qty_elmas], ['kristal', ko.qty_kristal]].filter(x => x[1] > 0).map(([k, q]) => ({ pkey: KP_PKEY[k], name: k === 'elmas' ? 'Elmas' : 'Kristal', qty: q }));
+    await env.DB.batch(on ? [env.DB.prepare('INSERT INTO sr_ret_in(takip, no, at, lines, auto) VALUES(?1,?2,?3,?4,?5)').bind(takip, r.no, iso(), JSON.stringify(L), auto ? 1 : 0), REV(env)] : [env.DB.prepare('DELETE FROM sr_ret_in WHERE takip=?1').bind(takip), REV(env)]);
+    try { await kpStockSync(env); } catch (e) {}
+    return { ok: true, lines: L, orderNo: 'Kristal #' + kid }; } }
   const o = await env.DB.prepare(`SELECT id, order_no, lines, version FROM orders WHERE channel IN ('shopify','kristal') AND replace(replace(order_no,'#',''),'KB','')=?1`).bind(r.no).first(); if (!o) return { err: `#${r.no} siparişlerde bulunamadı.` };
   const lines = JSON.parse(o.lines || '[]'), st = [guardStmt(env, `(SELECT version FROM orders WHERE id=?1)=?2`, o.id, o.version)], L = [];
   if (on) { for (const l of lines) { const q = l.status === 'cancelled' ? 0 : Math.max(0, (Number(l.applied) || 0) - (Number(l.rin) || 0)); if (!q || !l.pkey) continue; /* iptal edilmiş satırın stoğu iptalde zaten geri eklendi */
@@ -1842,6 +1888,8 @@ async function kbOff(env) {
     env.DB.prepare('DELETE FROM daily_stats'), env.DB.prepare('DELETE FROM product_daily'), setStmt(env, 'home_cache', ''), REV(env));
   await env.DB.batch(st);
 }
+// Kristal Bardak (Kristal Bardak veritabanı, KDB) siparişleri Sürat akışında 'kb:KB7xxxxx' olarak durur: numara 700000 + sipariş no (eski kb_orders KB9xxxxx ile ve Shopify numaralarıyla çakışmaz)
+const KP_OFF = 700000, kpGid = (id) => 'kb:KB' + (KP_OFF + Number(id)), kpIdOfNo = (no) => { const n = Number(String(no || '').replace(/\D/g, '')); return n > KP_OFF && n < 900000 ? n - KP_OFF : 0; }, kpIdOf = (g) => /^kb:KB7\d{5}$/.test(String(g || '')) ? kpIdOfNo(g) : 0;
 const kbIsGid = (g) => /^kb:KB\d{6,}$/.test(String(g || '')), shOrKbGid = (g) => /^gid:\/\/shopify\/Order\/\d+$/.test(String(g || '')) || kbIsGid(g);
 const kbGid = (no) => 'kb:' + no;
 async function kbProducts(env) {
@@ -3050,7 +3098,7 @@ const P_DEPO = new Set(['/api/sync', '/api/products/lookup', '/api/products/scan
   '/api/shorder/create', '/api/shorder/products']);
 const P_DEPO_CONN = new Set(['/api/settings', '/api/export', '/api/restore', '/api/ingest/orders', '/api/ingest/products', '/api/shopify/push', '/api/shopify/products', '/api/shopify/sync', '/api/shopify/pause',
   '/api/bk/status', '/api/bk/sample', '/api/bk/sync', '/api/surat/mode', '/api/surat/settings', '/api/surat/diag', '/api/surat/probe', '/api/surat/schema', '/api/surat/trackdiag', '/api/finance/sync', '/api/trendyol/products-now', '/api/desi/set', '/api/audit/start', '/api/audit/fix']); // Bağlantılar & yedek (depoya kapalı)
-const P_DEPO_NO = new Set(['/api/home', '/api/kbpanel', '/api/kbp/profit', '/api/kbp/adsync', '/api/profit', '/api/reports', '/api/reports/products', '/api/reports/rebuild', '/api/orders/prof', '/api/orders/profdet', '/api/pricing', '/api/costs', '/api/costs/reset', '/api/ads', '/api/retcargo/analysis', '/api/undcargo/analysis', '/api/desi/status']);
+const P_DEPO_NO = new Set(['/api/home', '/api/kp/owner', '/api/kbpanel', '/api/kbp/profit', '/api/kbp/adsync', '/api/profit', '/api/reports', '/api/reports/products', '/api/reports/rebuild', '/api/orders/prof', '/api/orders/profdet', '/api/pricing', '/api/costs', '/api/costs/reset', '/api/ads', '/api/retcargo/analysis', '/api/undcargo/analysis', '/api/desi/status']);
 const P_READ = new Set(['/api/home', '/api/kbpanel', '/api/kbp/profit', '/api/profit', '/api/orders/page', '/api/orders/get', '/api/orders/customer', '/api/orders/search', '/api/orders/prof', '/api/orders/profdet', '/api/reports', '/api/reports/products',
   '/api/pay/list', '/api/cari/list', '/api/cari/get', '/api/cari/merges', '/api/cari/imports', '/api/qna/list', '/api/shaddr/list', '/api/shaddr/transit', '/api/shaddr/shipped', '/api/srret/list',
   '/api/surat/status', '/api/shopify/status', '/api/products/listings', '/api/products/pending', '/api/products/merges', '/api/products/scan-index', '/api/products/lookup', '/api/pricing', '/api/audit',
@@ -3621,8 +3669,8 @@ async function syncInfo(env) {
   try { const r = await env.DB.prepare(`SELECT COUNT(*) n FROM sh_unf WHERE data IS NOT NULL AND data <> '{}'`).first(); newOrders.sh = r ? r.n || 0 : 0; } catch (e) {} // Shopify: gönderilmemiş siparişler
   // Uyarı bandı: bir günden eski bekleyen Trendyol paketleri, takip no'su gelmemiş Sürat barkodları (son 14 gün)
   try { const r = await env.DB.prepare(`SELECT COUNT(DISTINCT order_no) n FROM audit_pkg WHERE status IN ('Created','Picking') AND day >= ?1 AND day < ?2`).bind(trDay(Date.now() - 30 * 86400000), trDay(Date.now() - 86400000)).first(); newOrders.old = r ? r.n || 0 : 0; } catch (e) {}
-  try { const r = await env.DB.prepare(`SELECT COUNT(*) n FROM sr_ship WHERE (tracking IS NULL OR tracking = '') AND fulfilled_at IS NULL AND COALESCE(mode,'') <> 'manual' AND at >= ?1`).bind(iso(Date.now() - 14 * 86400000)).first(); newOrders.srWait = r ? r.n || 0 : 0; } catch (e) {}
-  try { const r = await env.DB.prepare(`SELECT COUNT(*) n FROM sr_ship WHERE (tracking IS NULL OR tracking = '') AND fulfilled_at IS NULL AND COALESCE(mode,'') <> 'manual' AND at >= ?1 AND at < ?2`).bind(iso(Date.now() - 14 * 86400000), iso(Date.now() - 86400000)).first(); newOrders.srStuck = r ? r.n || 0 : 0; } catch (e) {} // 1 günden eski, hâlâ takip no'suz (şubede okutulmamış olabilir)
+  try { const r = await env.DB.prepare(`SELECT COUNT(*) n FROM sr_ship WHERE (tracking IS NULL OR tracking = '') AND fulfilled_at IS NULL AND COALESCE(mode,'') <> 'manual' AND gid NOT LIKE 'kb:%' AND at >= ?1`).bind(iso(Date.now() - 14 * 86400000)).first(); newOrders.srWait = r ? r.n || 0 : 0; } catch (e) {}
+  try { const r = await env.DB.prepare(`SELECT COUNT(*) n FROM sr_ship WHERE (tracking IS NULL OR tracking = '') AND fulfilled_at IS NULL AND COALESCE(mode,'') <> 'manual' AND gid NOT LIKE 'kb:%' AND at >= ?1 AND at < ?2`).bind(iso(Date.now() - 14 * 86400000), iso(Date.now() - 86400000)).first(); newOrders.srStuck = r ? r.n || 0 : 0; } catch (e) {} // 1 günden eski, hâlâ takip no'suz (şubede okutulmamış olabilir)
   return { usage, rev: s.rev, settings: { ticker: { text: s.ticker_text || '', mode: s.ticker_mode === 'mix' ? 'mix' : 'only' }, finDetAt: s.fin_det_at || '', reportStart: s.report_start || '', startedAt: s.started_at, autoAccept: s.auto_accept !== '0', prodInitial: s.ty_prod_initial !== '0', pushStock: s.ty_push !== '0', fees: { cargoT1: Number(s.fee_cargo_t1 ?? 46.49), cargoT2: Number(s.fee_cargo_t2 ?? 84.49), cargoT1b: Number(s.fee_cargo_t1b ?? 88.00), cargoT2b: Number(s.fee_cargo_t2b ?? 94.49), cargoT3: Number(s.fee_cargo_t3 ?? 98.35), desiMode: s.cargo_desi_mode === '1', desiTables: parseDesiTables(s.desi_tables), desiTable: parseDesiTable(s.desi_table), desiLearned: learnedTable(s.desi_learned), srSms: Number(s.sr_sms_fee ?? 3.77), srSmsUntil: s.sr_sms_until || '', shComm: Number(s.fee_sh_comm ?? 3), packOrderSh: Number(s.fee_pack_order_sh ?? 4), packUnitSh: Number(s.fee_pack_unit_sh ?? 1), packOrderKb: Number(s.fee_pack_order_kb ?? 4), packUnitKb: Number(s.fee_pack_unit_kb ?? 2), packOrder: Number(s.fee_pack_order ?? 2), packUnit: Number(s.fee_pack_unit ?? 1), serviceTy: Number(s.fee_service_ty ?? 13.19), serviceFast: Number(s.fee_service_fast ?? 5.99), serviceCutoff: Number(s.service_cutoff ?? 15), baremMaxDesi: Number(s.barem_max_desi ?? 10), cargoSh: Number(s.fee_cargo_sh ?? 0), stopaj: Number(s.stopaj ?? 1) }, lastImport: s.last_import ? JSON.parse(s.last_import) : null }, sync: { trendyol: { configured: tyConfigured(env), ok: s.ty_ok || null, err: s.ty_err || '', productsAt: s.ty_prod_done || null, pushAt: s.ty_push_at || null, pushCount: Number(s.ty_push_count) || 0, pushErr: s.ty_push_err || '', pushFail: s.ty_push_fail || '', finAt: s.fin_at || null, finErr: s.fin_err || '', finStat: (() => { try { return JSON.parse(s.fin_stat || 'null'); } catch (e) { return null; } })(), cargoCheck: (() => { try { return JSON.parse(s.fin_cargo_check || 'null'); } catch (e) { return null; } })(), diag: (() => { try { return JSON.parse(s.ty_diag || 'null'); } catch (e) { return null; } })(), gaps: (() => { try { return JSON.parse(s.cron_gaps || '[]'); } catch (e) { return []; } })(), backfill: s.fin_backfill_day || null, newOrders, qnaWaiting: Number(s.qna_waiting) || 0, usage: (() => { try { return JSON.parse(s.usage_avg || 'null'); } catch (e) { return null; } })(), qnaErr: s.qna_err || '', hook: { on: !!s.hook_id, at: s.hook_at || '', err: s.hook_err || '' }, perf: (() => { try { return JSON.parse(s.perf_profit || 'null'); } catch (e) { return null; } })() } }, now: iso(), version: APP_VERSION, build: APP_BUILD };
 }
 /* ---------- piyasa bandı (döviz, borsa, emtia) ---------- */
@@ -3958,7 +4006,7 @@ async function api(req, env, path, ctx) {
       SUM(status='kargoda' AND ${KP_K}) yazdirildi, SUM(status='kargoda' AND NOT ${KP_K} AND NOT ${KP_S}) yolda, SUM(status='kargoda' AND NOT ${KP_K} AND ${KP_S}) subede,
       SUM(status='kargoda' AND sr_sube_at IS NOT NULL AND sr_sube_at < ?1) subede_hot, SUM(status='teslim') teslim, SUM(status='iade_yolda') iade_yolda,
       SUM(status='iade_yolda' AND (bk_status LIKE '%msan%' OR bk_status LIKE '%teslim edildi%')) iade_hot, SUM(status='iade_depoda') iade_depoda, SUM(status='iptal') iptal, COUNT(*) tumu FROM orders`).bind(kpAgo(3)).first();
-    return json({ ok: true, orders: results || [], cnt: C || {} }); }
+    return json({ ok: true, orders: results || [], cnt: C || {}, owner: await kpOwner(env) }); }
   if (path === '/api/kpaddr/sent') { // Kristal Bardak: panelle aynı sekmeler (salt okuma)
     if (!env.KDB) return bad('Kristal Bardak veritabanı bağlı değil.');
     const W = { yazdirildi: `status='kargoda' AND ${KP_K}`, yolda: `status='kargoda' AND NOT ${KP_K} AND NOT ${KP_S}`, subede: `status='kargoda' AND NOT ${KP_K} AND ${KP_S}`, teslim: `status='teslim'`, iade_yolda: `status='iade_yolda'`, iade_depoda: `status='iade_depoda'`, iptal: `status='iptal'`, tumu: '1=1' };
@@ -3966,6 +4014,15 @@ async function api(req, env, path, ctx) {
     const st = env.KDB.prepare(`SELECT id, created_at, channel, customer_name, phone, city, district, qty_elmas, qty_kristal, amount_tl, status, status_date, tracking_no, bk_id, bk_status, sr_fee, sr_teslim, sr_sube_at, free_reason FROM orders WHERE ${W[k]}${qs} ORDER BY ${k === 'subede' ? 'COALESCE(sr_sube_at, created_at), id' : 'id DESC'} LIMIT 150`);
     const { results } = await (term ? st.bind('%' + term + '%', term.replace(/^#/, '')) : st).all();
     return json({ ok: true, orders: results || [] }); }
+  if (path === '/api/kp/ships') { // etiket için Sürat gönderileri (sipariş başına son gönderi)
+    const ids = (Array.isArray(body.ids) ? body.ids : []).map(Number).filter(x => x > 0).slice(0, 200); if (!ids.length) return json({ ok: true, ships: [] });
+    const rows = await selectIn(env, `SELECT * FROM sr_ship WHERE COALESCE(mode,'') <> 'manual'`, 'gid', ids.map(kpGid)), last = new Map(); for (const r of rows.sort((x, y) => String(x.at).localeCompare(String(y.at)))) last.set(r.gid, r);
+    return json({ ok: true, ships: [...last.values()].map(r => ({ ...r, addr: JSON.parse(r.addr || '{}'), lines: JSON.parse(r.lines || '[]') })) }); }
+  if (path === '/api/kp/owner') { // geçiş: Kristal Bardak kargosu Backstage'e alınır; panelin yoldaki gönderileri Backstage takibine aktarılır
+    if (!env.KDB) return bad('Kristal Bardak veritabanı bağlı değil.'); let imported = 0;
+    if (body.set) { await env.KDB.prepare("INSERT INTO meta(k,v) VALUES('kargo_owner','backstage') ON CONFLICT(k) DO UPDATE SET v=excluded.v").run(); imported = await kpImportShips(env); }
+    else if (body.set === false) await env.KDB.prepare("INSERT INTO meta(k,v) VALUES('kargo_owner','panel') ON CONFLICT(k) DO UPDATE SET v=excluded.v").run();
+    return json({ ok: true, owner: await kpOwner(env), imported }); }
   if (path === '/api/kpaddr/save') { // adres düzeltmesi Kristal Bardak veritabanına yazılır (sadece kargolanmamış sipariş)
     if (!env.KDB) return bad('Kristal Bardak veritabanı bağlı değil.');
     const id = intOr(body.id, 0), t = (v, n) => String(v == null ? '' : v).replace(/\s+/g, ' ').trim().slice(0, n);
@@ -5409,10 +5466,14 @@ ${catalog}` });
   if (path === '/api/surat/ship') {
     // Varsayılan: Excel ile (Sürat eKargo → Gönderi Girişi Excel). Web servis yalnız sr_mode=api ise kullanılır.
     const cr = await srCreds(env), apiMode = (await getSetting(env, 'sr_mode')) === 'api' && cr.user && cr.pass;
-    const gid = String(body.gid || ''); if (!shOrKbGid(gid)) return bad('Sipariş bulunamadı.'); const kb = kbIsGid(gid); if (kb) return bad('Kristal Bardak siparişleri artık Backstage\'den gönderilmiyor.');
+    const gid = String(body.gid || ''); if (!shOrKbGid(gid)) return bad('Sipariş bulunamadı.'); const kb = kbIsGid(gid), kpId = kpIdOf(gid); if (kb && !kpId) return bad('Eski Kristal Bardak kayıtları Backstage\'den gönderilmiyor.');
+    let kpO = null; if (kpId) { if ((await kpOwner(env)) !== 'backstage') return bad('Geçiş yapılmadı: Kristal Bardak barkodu şimdilik Kristal Panel\'den basılıyor.');
+      kpO = await env.KDB.prepare('SELECT * FROM orders WHERE id=?1').bind(kpId).first(); if (!kpO) return bad('Sipariş bulunamadı.'); if (!['yeni', 'hazirlaniyor'].includes(kpO.status)) return bad('Bu sipariş zaten kargoya verilmiş ya da iptal edilmiş.'); }
     const c = await shCreds(env); if (!kb && !shConfigured(c)) return bad('Shopify bağlı değil.');
     const adet = Math.max(1, Math.min(50, parseInt(body.adet, 10) || 1)), desi = Math.max(0.5, Math.min(300, Number(String(body.desi || cr.desi).replace(',', '.')) || cr.desi));
-    let o, kbD = null; if (kb) { const x = await env.DB.prepare('SELECT * FROM kb_orders WHERE no=?1 AND COALESCE(test,0)=0').bind(gid.slice(3)).first(); if (!x) return bad('Sipariş bulunamadı.'); kbD = JSON.parse(x.data || '{}'); if (!kbD.onay) return bad('Önce siparişi onayla (Sürat Sorunlu → Onayla).');
+    let o, kbD = null; if (kpO) { kbD = { ad: kpO.customer_name, telefon: kpO.phone, il: kpO.city, ilce: kpO.district, adres: kpO.address, elmas: kpO.qty_elmas || 0, kristal: kpO.qty_kristal || 0, tutar: kpO.free_reason ? 0 : kpO.amount_tl, onay: 1 };
+      o = { id: gid, name: 'KB' + (KP_OFF + kpId), email: '', phone: '', cancelledAt: kpO.status === 'iptal' ? 1 : null, shippingAddress: kbShAddr(kbD), lineItems: { nodes: [] }, totalPriceSet: { shopMoney: { amount: kbD.tutar } } }; }
+    else if (kb) { const x = await env.DB.prepare('SELECT * FROM kb_orders WHERE no=?1 AND COALESCE(test,0)=0').bind(gid.slice(3)).first(); if (!x) return bad('Sipariş bulunamadı.'); kbD = JSON.parse(x.data || '{}'); if (!kbD.onay) return bad('Önce siparişi onayla (Sürat Sorunlu → Onayla).');
       o = { id: gid, name: x.no, email: '', phone: '', cancelledAt: x.cancelled_at, shippingAddress: kbShAddr(kbD), lineItems: { nodes: [] }, totalPriceSet: { shopMoney: { amount: x.tutar } } }; }
     else try { o = (await shGql(env, c, SR_ORDER_Q, { id: gid })).order; } catch (e) { return bad(shAddrErr(e)); }
     if (!o) return bad('Sipariş Shopify\'da bulunamadı.'); if (o.cancelledAt) return bad('Sipariş iptal edilmiş.');
@@ -5431,13 +5492,16 @@ ${catalog}` });
     const lm = await listingMap(env, 'shopify', lines.map(l => shId(l.variant && l.variant.id)).filter(Boolean));
     const codes = new Map((await selectIn(env, 'SELECT key, code FROM products', 'key', [...new Set([...lm.values()].map(v => v.pkey).filter(Boolean))])).map(r => [r.key, r.code]));
     let L = lines.map(l => { const m = lm.get(shId(l.variant && l.variant.id)); return { name: l.name, sku: l.sku || '', qty: Number(l.unfulfilledQuantity) || Number(l.quantity) || 1, code: m ? codes.get(m.pkey) || '' : '', factor: m ? m.factor : 1, unit: Number(((l.discountedUnitPriceAfterAllDiscountsSet || {}).shopMoney || {}).amount) || 0, image: (l.image || {}).url || '' }; });
-    if (kb) { const pk = await kbProducts(env), cs = new Map((await selectIn(env, 'SELECT key, code, image FROM products', 'key', [pk.elmas, pk.kristal])).map(r => [r.key, r]));
+    if (kpO) { const cs = new Map((await selectIn(env, 'SELECT key, code, image FROM products', 'key', [KP_PKEY.elmas, KP_PKEY.kristal])).map(r => [r.key, r])), tq = (kbD.elmas || 0) + (kbD.kristal || 0);
+      L = [['elmas', 'Kristal Bardak - Elmas'], ['kristal', 'Kristal Bardak - Kristal']].filter(([k]) => kbD[k] > 0).map(([k, n]) => { const p = cs.get(KP_PKEY[k]) || {}; return { name: n, sku: k === 'elmas' ? 'KB-ELMAS' : 'KB-KRISTAL', qty: kbD[k], code: p.code || '', factor: 1, unit: tq ? r2((Number(kbD.tutar) || 0) / tq) : 0, image: p.image || '' }; }); }
+    else if (kb) { const pk = await kbProducts(env), cs = new Map((await selectIn(env, 'SELECT key, code, image FROM products', 'key', [pk.elmas, pk.kristal])).map(r => [r.key, r]));
       const tq = kbItems(kbD).reduce((t, i) => t + i.q, 0); L = kbItems(kbD).map(i => { const p = cs.get(pk[i.k]) || {}; return { name: i.n, sku: i.k === 'elmas' ? 'KB-ELMAS' : 'KB-KRISTAL', qty: i.q, code: p.code || '', factor: 1, unit: tq ? r2((Number(kbD.tutar) || 0) / tq) : 0, image: p.image || '' }; }); }
     const icerik = L.map(l => `${l.qty}x ${l.code || l.sku || l.name}`).join(', ').slice(0, 100);
     // Kapıda ödeme: Shopify'daki ödeme yönteminden; formda değiştirildiyse o geçerli
     const cd = kb ? { tip: 1, amt: r2(Number(kbD.tutar) || 0) } : shCod(o); let codTip = cd.tip, cod = cd.amt; // Kristal Bardak: her zaman kapıda nakit, tutar = sipariş tutarı
     if (body.codTip != null) { codTip = [0, 1, 2].includes(Number(body.codTip)) ? Number(body.codTip) : cd.tip; const t = String(body.cod ?? cod).trim(); cod = codTip ? r2(Number(t.includes(',') ? t.replace(/\./g, '').replace(',', '.') : t) || 0) : 0; }
     if (kb) { codTip = 1; if (!(cod > 0)) cod = cd.amt; } // Kristal Bardak: kapıda nakit
+    if (kpO) { if (kpO.free_reason) { codTip = 0; cod = 0; } else { codTip = kpO.pay_type === 'kart' ? 2 : 1; cod = r2(Number(kpO.amount_tl) || 0); } } // telafi gönderimi: gönderici ödemeli (online cari)
     if (codTip && !(cod > 0)) return bad('Kapıda ödeme tutarı girilmeli.');
     const acct = codTip ? 'cod' : '', crS = await srCreds(env, acct); if (crS.pass) Object.assign(cr, crS); // kapıda ödemeli gönderi kapıda ödeme carisinden
     const g = { kisikurum: name, aliciadresi: adres, il: a.province, ilce: a.city, telefoncep: tel, telefonev: '', telefonis: '', email: o.email || '', alicikodu: '', kargoturu: 3, odemetipi: 1, adet, birimdesi: desi, desi, birimkg: 1, kg: 1, kargoicerigi: icerik, ozelkargotakipno: ref, referansno: ref, kapidanodemetahsilattipi: codTip, kapidanodemetutari: codTip ? cod : 0, ekhizmetler: '', sevkadresi: '', teslimsekli: 1, irsaliyeserino: codTip ? (kb ? 'KB' : 'LH') : '', irsaliyesirano: codTip ? String(o.name || '').replace(/\D/g, '') + (ref.length > base.length ? String(ref.charCodeAt(base.length) - 64) : '') : '' }; // Sürat: sıra no yalnız rakam (yeniden oluşturulanda B→2, C→3…) // kapıda ödemede Sürat irsaliye seri/sıra no istiyor
@@ -5447,6 +5511,9 @@ ${catalog}` });
           if (fb.barcode) res.barcode = fb.barcode; else errs.push('Sürat barkodu henüz yok (şube okutunca gelir): ' + fb.log.join(' / ').slice(0, 200)); } if (errs.length) res.msg = res.msg + ' ‖ ' + errs.join(' | '); break; } catch (e1) { errs.push(a.method.replace('GonderiyiKargoyaGonder', '…') + ': ' + String(e1.message || e1).slice(0, 220)); } } if (!res) throw new Error(errs.join(' | ')); } catch (e) { await setSetting(env, 'sr_err', iso() + ' · ' + String(e.message || e).slice(0, 200)); return bad(String(e.message || e)); }
     const addr = { name, adres, il: a.province, ilce: a.city, zip: a.zip || '', tel, email: o.email || '', icerik, codTip, cod, ...(kb ? { kb: 1 } : {}) };
     await env.DB.batch([env.DB.prepare(`DELETE FROM sr_ship WHERE gid=?1 AND mode='manual'`).bind(gid), env.DB.prepare('INSERT INTO sr_ship(ref,gid,order_no,adet,desi,addr,lines,msg,at,mode,acct) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)').bind(ref, gid, o.name, adet, desi, JSON.stringify(addr), JSON.stringify(L), res.msg, iso(), apiMode ? 'api' : 'excel', cr.acct || ''), setStmt(env, 'sr_ok', iso()), ...(apiMode ? [setStmt(env, 'sr_err', '')] : [])]);
+    if (kpO) { const ts = new Date(Date.now() + 3 * 3600000).toISOString().slice(0, 19).replace('T', ' ');
+      await env.KDB.batch([env.KDB.prepare(`UPDATE orders SET status='kargoda', status_date=?2, bk_id=?3, bk_status='Gönderi kaydı açıldı', tracking_no=?4, sr_desi=?5 WHERE id=?1`).bind(kpId, ts.slice(0, 10), ref, res.barcode || '', desi * adet),
+        env.KDB.prepare('INSERT INTO order_log(order_id, ts, from_status, to_status) VALUES(?1,?2,?3,?4)').bind(kpId, ts, kpO.status, 'kargoda')]); }
     // Sürat barkodu geldiyse takip no hemen Shopify'a işlenir (Trendyol'daki gibi)
     let trk = null; if (res.barcode) { try { trk = await srTrackOne(env, { ref, gid, order_no: o.name, tracking: res.barcode, track_msg: 'Sürat barkodu', fulfilled_at: null }, cr, c); } catch (e) { trk = { err: String(e.message || e) }; } }
     return json({ ok: true, ship: { ref, gid, order_no: o.name, adet, desi, addr, lines: L, msg: res.msg, at: iso(), mode: apiMode ? 'api' : 'excel', tracking: res.barcode || null, renum: ref !== ref0 ? ref0 : null, fulfilled_at: trk && trk.fulfilled ? iso() : null, fulfill_err: trk && trk.err || null, total: Number(((o.totalPriceSet || {}).shopMoney || {}).amount) || 0 } });
@@ -6263,7 +6330,7 @@ export default {
     }
   },
   // Ana eşitleme her dakika; raporlar 2 dakikada bir ayrı çalışmada (sorgu sınırı ayrı sayılsın, eşitlemeyi yavaşlatmasın)
-  async scheduled(event, env, ctx) { /* Sürat takibi ayrı tetikleyicide: ayrı çalışma, kendi veritabanı sorgu sınırı (ana senkronla paylaşınca sınır doluyordu) */ if (event && event.cron === '*/1 * * * *') { ctx.waitUntil(srTrackCron(env)); return; } ctx.waitUntil(cronRun(env)); ctx.waitUntil(kpAdsSync(env, false).catch(() => {})); ctx.waitUntil(kpStockSync(env).catch(() => {})); ctx.waitUntil(desiRefillCron(env)); ctx.waitUntil(settleCron(env)); /* yedek: ayrı tetikleyici çalışmıyorsa takip burada da yapılır */ ctx.waitUntil((async () => { try { if (Date.now() - (Number(await getSetting(env, 'run_sr_at')) || 0) > 150000) await srTrackCron(env); } catch (e) {} })()); }
+  async scheduled(event, env, ctx) { /* Sürat takibi ayrı tetikleyicide: ayrı çalışma, kendi veritabanı sorgu sınırı (ana senkronla paylaşınca sınır doluyordu) */ if (event && event.cron === '*/1 * * * *') { ctx.waitUntil(srTrackCron(env)); return; } ctx.waitUntil(cronRun(env)); ctx.waitUntil(kpAdsSync(env, false).catch(() => {})); ctx.waitUntil(kpStockSync(env).catch(() => {})); ctx.waitUntil(kpSrBack(env).catch(() => {})); ctx.waitUntil(desiRefillCron(env)); ctx.waitUntil(settleCron(env)); /* yedek: ayrı tetikleyici çalışmıyorsa takip burada da yapılır */ ctx.waitUntil((async () => { try { if (Date.now() - (Number(await getSetting(env, 'run_sr_at')) || 0) > 150000) await srTrackCron(env); } catch (e) {} })()); }
 };
 
 const ICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024"><defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#1d2235"/><stop offset=".55" stop-color="#0f121c"/><stop offset="1" stop-color="#06070b"/></linearGradient><radialGradient id="g1" cx="860" cy="140" r="640" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#6366f1" stop-opacity=".62"/><stop offset="1" stop-color="#6366f1" stop-opacity="0"/></radialGradient><radialGradient id="g2" cx="120" cy="980" r="560" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#22d3ee" stop-opacity=".22"/><stop offset="1" stop-color="#22d3ee" stop-opacity="0"/></radialGradient><linearGradient id="ac" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#a5b4fc"/><stop offset=".5" stop-color="#818cf8"/><stop offset="1" stop-color="#22d3ee"/></linearGradient><clipPath id="r"><rect width="1024" height="1024" rx="230"/></clipPath></defs><g clip-path="url(#r)"><rect width="1024" height="1024" fill="url(#bg)"/><rect width="1024" height="1024" fill="url(#g1)"/><rect width="1024" height="1024" fill="url(#g2)"/><g fill="#fff"><rect x="262" y="236" width="156" height="548" rx="40"/><rect x="262" y="628" width="392" height="156" rx="40"/></g><circle cx="742" cy="706" r="78" fill="url(#ac)"/></g></svg>`;

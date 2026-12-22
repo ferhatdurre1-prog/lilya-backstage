@@ -1171,7 +1171,7 @@ const brOk = (isKb) => (adBrand() === 'kb') === !!isKb;
 const kbNo = (no) => /^KB/i.test(String(no || ''));
 const adOrd = (A) => ((A.data && A.data.orders) || []).filter(o => brOk(o.kb));
 const trRows = (A, v) => trQOn(A) ? ((A.trS && A.trS.q === A.q.trim() && A.trS.d[v]) || []) /* aramada marka ayrımı yok */ : ((A.tr && A.tr[v]) || []).filter(x => brOk(kbNo(x.orderNo)));
-const retRows = (A) => ((A.retList && A.retList.rows) || []).filter(x => brOk(Number(String(x.no || '').replace(/\D/g, '')) >= 900000 || kbNo(x.web)));
+const retRows = (A) => ((A.retList && A.retList.rows) || []).filter(x => brOk(Number(String(x.no || '').replace(/\D/g, '')) >= 700000 || kbNo(x.web)));
 async function loadRet(){ const A = aS(); if (A.retLoading) return; A.retLoading = true; try { A.retList = await api('/api/srret/list', {}); } catch (e) {} A.retLoading = false; if (S.tab === 'addr') render(); }
 function retHtml(A){ if (!A.retList) { loadRet(); return loading(); }
   const q = A.q.trim().toLocaleLowerCase('tr'), yol = A.view === 'iyol', L = retRows(A).filter(x => yol ? !x.in_at : !!x.in_at).filter(x => !q || String(x.no || '').includes(q.replace(/\D/g, '') || '§') || String(x.gonderen || '').toLocaleLowerCase('tr').includes(q) || String(x.takip).includes(q)).sort((a, b) => yol ? ((retHot(b) - retHot(a)) || String(b.fatura || '').localeCompare(String(a.fatura || ''))) : String(b.in_at).localeCompare(String(a.in_at)));
@@ -2329,7 +2329,7 @@ function repChart(rows, gran){
 const HK_PAGES = [['trendyol', 'Trendyol', 'hk-ty'], ['shopify', 'Shopify', 'hk-sh'], ['kristal', 'Kristal Bardak', 'hk-kb'], ['all', 'Toplam', 'hk-all']];
 /* ============ Kristal Bardak: adres düzeltme (2. ekran) ============ */
 function kpaLoad(force){ const K = S.kpa = S.kpa || {}; if (K.loading || (!force && K.list && Date.now() - K.at < 30000)) return; K.loading = true;
-  api('/api/kpaddr/list', {}).then(r => { K.list = r.orders; K.cnt = r.cnt || {}; K.at = Date.now(); K.err = ''; K.loading = false; if (S.tab === 'addr') render(); }).catch(e => { K.err = errText(e); K.loading = false; if (S.tab === 'addr') render(); }); }
+  api('/api/kpaddr/list', {}).then(r => { K.list = r.orders; K.cnt = r.cnt || {}; K.owner = r.owner || ''; K.at = Date.now(); K.err = ''; K.loading = false; if (S.tab === 'addr') render(); }).catch(e => { K.err = errText(e); K.loading = false; if (S.tab === 'addr') render(); }); }
 const kpForm = (o) => { const w = String(o.customer_name || '').trim().split(/\s+/), last = w.length > 1 ? w.pop() : ''; return {firstName: w.join(' '), lastName: last, phone: String(o.phone || ''), province: o.city || '', city: o.district || '', address1: o.address || '', address2: '', zip: '', company: '', countryCode: 'TR', provinceCode: ''}; };
 const KP_TABS = [['kp', 'Kargoya hazır'], ['kp_yazdirildi', 'Yazdırıldı'], ['kp_yolda', 'Yolda'], ['kp_subede', 'Şubede', 'subede_hot'], ['kp_teslim', 'Teslim'], ['kp_iade_yolda', 'İade dönüş yolunda', 'iade_hot'], ['kp_iade_depoda', 'İade depoya ulaştı'], ['kp_iptal', 'İptal'], ['kp_tumu', 'Tümü']];
 function kpChips(A){ const K = S.kpa = S.kpa || {}; kpaLoad(false); const c = K.cnt || {};
@@ -2340,19 +2340,24 @@ function kpSentHtml(st){ const K = S.kps = S.kps || {}; const C = K[st] = K[st] 
   if (C.err && !C.list) return `<div class="banner bad"><div>${esc(C.err)}</div></div>`; if (!C.list) return loading();
   const L = C.list, now = Date.now();
   const days = (d) => d ? Math.floor((now - Date.parse(String(d).replace(' ', 'T') + (String(d).length <= 10 ? 'T00:00:00+03:00' : '+03:00'))) / 86400000) : null;
-  let h = `<div class="small muted" style="margin:0 0 10px">${fmtN(L.length)} sipariş${L.length >= 150 ? ' (en yeni 150; aramayla daralt)' : ''} · durumlar Sürat takibinden güncellenir</div>`;
+  const BS = (S.kpa || {}).owner === 'backstage';
+  let h = `<div class="small muted" style="margin:0 0 10px">${fmtN(L.length)} sipariş${L.length >= 150 ? ' (en yeni 150; aramayla daralt)' : ''} · durumlar Sürat takibinden güncellenir${BS ? '' : ' (şimdilik Kristal Panel)'}</div>`;
+  if (BS && st === 'yazdirildi' && L.length) h += `<button class="btn primary" style="margin:0 0 10px" data-act="kp-labels" data-id="${L.map(o => o.id).join(',')}">🖨 Tüm etiketleri yazdır (${fmtN(L.length)})</button>`;
   if (!L.length) return h + `<div class="panel empty"><h4>Sipariş yok</h4></div>`;
   h += `<div class="tbl-wrap"><table class="t"><thead><tr><th>Sipariş</th><th>Müşteri</th><th>Takip no</th><th>Durum</th><th class="r">Tutar</th></tr></thead><tbody>`;
   const STL = {yeni: 'Yeni', hazirlaniyor: 'Hazırlanıyor', kargoda: 'Kargoda', teslim: 'Teslim', iade_yolda: 'İade yolda', iade_depoda: 'Depoya ulaştı', iptal: 'İptal'};
   for (const o of L) { const sube = o.status === 'kargoda' && o.sr_sube_at ? days(o.sr_sube_at) : null, hot = (sube !== null && sube >= 3) || (o.status === 'iade_yolda' && /msan|teslim edildi/i.test(o.bk_status || ''));
     h += `<tr${hot ? ' class="srhot"' : ''}><td class="mono" style="white-space:nowrap">#${o.id}<div class="small muted">${esc(cDay(String(o.created_at || '').slice(0, 10)))}</div></td><td>${esc(o.customer_name)}<div class="small muted">${esc([o.district, o.city].filter(Boolean).join(' / '))} · ${o.qty_elmas ? fmtN(o.qty_elmas) + ' Elmas ' : ''}${o.qty_kristal ? fmtN(o.qty_kristal) + ' Kristal' : ''}</div></td><td class="mono small">${esc(o.tracking_no || o.bk_id || '—')}</td>
       <td class="small"><span class="pill ${o.status === 'teslim' ? 'p-good' : o.status === 'iptal' ? 'p-mute' : hot ? 'p-bad' : o.status === 'kargoda' ? 'p-brass' : 'p-warn'}">${esc(STL[o.status] || o.status)}${sube !== null ? ' · şubede ' + fmtN(sube) + ' gün' : ''} · ${esc(cDay(String(o.status === 'teslim' && o.sr_teslim ? o.sr_teslim : o.status_date || '').slice(0, 10)))}</span>${o.bk_status ? `<div class="muted">${esc(o.bk_status)}</div>` : ''}</td>
-      <td class="r small">${o.free_reason ? 'telafi' : tlS(o.amount_tl)}${o.sr_fee ? `<div class="muted">kargo ${tlS(o.sr_fee)}</div>` : ''}</td></tr>`; }
+      <td class="r small">${o.free_reason ? 'telafi' : tlS(o.amount_tl)}${o.sr_fee ? `<div class="muted">kargo ${tlS(o.sr_fee)}</div>` : ''}${BS && o.status === 'kargoda' ? `<div style="margin-top:4px"><button class="btn sm" data-act="kp-labels" data-id="${o.id}">Etiket</button></div>` : ''}</td></tr>`; }
   return h + `</tbody></table></div>`; }
 function kpAddrHtml(){ const K = S.kpa = S.kpa || {}; kpaLoad(false); K.edit = K.edit || {}; K.res = K.res || {};
   if (K.err && !K.list) return `<div class="banner bad"><div>${esc(K.err)}</div></div>`; if (!K.list) return loading();
   const q = trFold(aS().q || ''), L = K.list.filter(o => !q || trFold(`${o.id} ${o.customer_name} ${o.phone} ${o.city} ${o.district}`).includes(q));
-  let h = `<div class="small muted" style="margin:0 0 10px">${fmtN(L.length)} sipariş kargolanmayı bekliyor · <b style="color:var(--kb)">barkod şimdilik Kristal Panel'den</b></div>`;
+  const BS = K.owner === 'backstage';
+  let h = BS ? `<div class="row" style="gap:8px;flex-wrap:wrap;margin:0 0 10px;align-items:center"><button class="btn primary" data-act="kp-ship" data-id="bulk" ${K.shipBusy || !L.length ? 'disabled' : ''}>${K.shipBusy === 'bulk' ? 'Kargoya veriliyor… ' + esc(K.shipProg || '') : `🚚 Hepsini kargoya ver (${fmtN(L.length)})`}</button><span class="small muted">Sürat kapıda ödeme carisi · telafi gönderimleri gönderici ödemeli · etiketler hemen açılır</span></div>`
+    : `<div class="banner" style="margin:0 0 10px;background:var(--kb-soft)"><div class="row" style="gap:8px;flex-wrap:wrap;align-items:center"><span class="small"><b>Barkod şimdilik Kristal Panel'den basılıyor.</b> Geçişi yapınca barkod, etiket ve Sürat takibi buradan olur; paneldeki kargo düğmeleri kapanır, panelin yoldaki gönderileri buraya aktarılır.</span>${isAdmin() ? '<button class="btn sm primary" data-act="kp-owner" data-id="1">Geçişi yap</button>' : ''}</div></div>`;
+  h += `<div class="small muted" style="margin:0 0 10px">${fmtN(L.length)} sipariş kargolanmayı bekliyor</div>`;
   if (!L.length) return h + `<div class="panel empty"><h4>Hazırlanacak sipariş yok</h4><p>Kristal Bardak'ın yeni siparişleri burada görünür.</p></div>`;
   for (const o of L) { const g = 'kp:' + o.id, e = K.edit[o.id], f = e || kpForm(o), is = addrIssues(f, o), busy = K.busy === o.id;
     let sg = ''; if (is.some(i => ADDR_NEED.test(i[1]))) { const t = addrGuessText(f), R = K.res[o.id], same = (x) => x && x.city === String(f.city || '').trim() && x.province === String(f.province || '').trim();
@@ -2367,7 +2372,7 @@ function kpAddrHtml(){ const K = S.kpa = S.kpa || {}; kpaLoad(false); K.edit = K
       ${sg}${o.note ? `<div class="banner" style="margin:0"><div><b>Not:</b> ${esc(o.note)}</div></div>` : ''}
       <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:8px">${inp('name', 'Ad soyad', `${f.firstName} ${f.lastName}`.trim())}${inp('phone', 'Telefon', f.phone, 'inputmode="tel"')}${inp('province', 'İl', f.province)}${inp('city', 'İlçe', f.city)}</div>
       ${inp('address1', 'Adres', f.address1)}
-      ${e ? `<div class="afb"><button class="btn ghost" data-act="kpa-cancel" data-id="${o.id}" ${busy ? 'disabled' : ''}>Değişiklikleri at</button><button class="btn primary" data-act="kpa-save" data-id="${o.id}" ${busy ? 'disabled' : ''}>${busy ? 'Kaydediliyor…' : 'Kaydet'}</button></div>` : ''}</div>`; }
+      ${e ? `<div class="afb"><button class="btn ghost" data-act="kpa-cancel" data-id="${o.id}" ${busy ? 'disabled' : ''}>Değişiklikleri at</button><button class="btn primary" data-act="kpa-save" data-id="${o.id}" ${busy ? 'disabled' : ''}>${busy ? 'Kaydediliyor…' : 'Kaydet'}</button></div>` : BS ? `<button class="btn primary" style="width:100%" data-act="kp-ship" data-id="${o.id}" ${K.shipBusy ? 'disabled' : ''}>${K.shipBusy === o.id ? 'Kargoya veriliyor…' : '🚚 Kargoya ver (Sürat)'}</button>` : ''}</div>`; }
   return h; }
 /* ============ Kristal Bardak kâr (Backstage'de hesaplanır) ============ */
 const KP_ST = {yeni: 'Yeni', hazirlaniyor: 'Hazırlanıyor', kargoda: 'Kargoda', teslim: 'Teslim edildi', iade_yolda: 'İadeye dönüyor', iade_depoda: 'Depoya ulaştı', iptal: 'İptal'};
@@ -5667,6 +5672,17 @@ document.addEventListener('click', async e => {
     case 'exp-brand': { if (S.expEdit) S.expEdit.brand = id; else S.expBrand = id; if (S.sheet) renderSheet(false); else render(); break; }
     case 'rec-brand': { S.recBrand = id; if (S.sheet) renderSheet(false); else render(); break; }
     case 'kpa-sug': { const K = S.kpa, o = K.list.find(x => String(x.id) === id); if (!o) break; K.edit[o.id] = {...(K.edit[o.id] || kpForm(o)), province: b.dataset.p, city: b.dataset.c}; render(); break; }
+    case 'kp-owner': { if (!(await confirmBox('Kristal Bardak kargosu Backstage\'e alınsın mı?<br><br><span class="small">Bundan sonra barkod, etiket ve Sürat takibi Backstage\'den yapılır. Kristal Panel\'deki kargo düğmeleri çalışmaz, panel Sürat takibini bırakır. Panelin yoldaki gönderileri Backstage takibine aktarılır.</span>', 'Geçişi yap'))) break;
+      try { const r = await api('/api/kp/owner', {set: true}); S.kpa.owner = r.owner; S.kpa.at = 0; toast(`Geçiş yapıldı. ${fmtN(r.imported || 0)} yoldaki gönderi Backstage takibine aktarıldı.`); } catch (err) { toast(errText(err), true); } render(); break; }
+    case 'kp-ship': { const K = S.kpa, bulk = id === 'bulk', L = bulk ? K.list.slice() : K.list.filter(x => String(x.id) === id); if (!L.length) break;
+      if (!(await confirmBox(bulk ? `Kargoya hazır ${fmtN(L.length)} sipariş Sürat'a verilsin mi? Etiketler hemen açılır.` : `#${id} ${esc(L[0].customer_name)} Sürat'a verilsin mi? Etiket hemen açılır.`, 'Kargoya ver'))) break;
+      K.shipBusy = bulk ? 'bulk' : L[0].id; const ships = [], errs = []; let k = 0; render();
+      for (const o of L) { K.shipProg = `${k}/${L.length}`; render(); const g = (o.qty_elmas || 0) + (o.qty_kristal || 0), parcels = Math.max(1, Math.ceil(g / 12));
+        try { const r = await api('/api/surat/ship', {gid: 'kb:KB' + (700000 + o.id), adet: parcels, desi: '5'}); if (r.ship) ships.push(r.ship); } catch (err) { errs.push(`#${o.id}: ${errText(err)}`); } k++; }
+      K.shipBusy = null; K.shipProg = ''; kpaLoad(true); S.kps = {}; render();
+      if (errs.length) toast(`${fmtN(errs.length)} sipariş kargoya verilemedi: ${errs.slice(0, 2).join(' · ')}`, true); else toast(`${fmtN(ships.length)} sipariş Sürat'a verildi.`);
+      if (ships.length) await suratPrint(ships); break; }
+    case 'kp-labels': { try { const r = await api('/api/kp/ships', {ids: String(id).split(',').map(Number)}); if (!r.ships.length) { toast('Etiket bulunamadı (panelden verilmiş olabilir).', true); break; } await suratPrint(r.ships); } catch (err) { toast(errText(err), true); } break; }
     case 'kpa-cancel': { delete S.kpa.edit[id]; render(); break; }
     case 'kpa-save': { const K = S.kpa, o = K.list.find(x => String(x.id) === id), f = K.edit[id]; if (!o || !f) break;
       const il = ilFind(f.province), d = il != null ? ilceFind(TR_IL[il], f.city) : null;
