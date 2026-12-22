@@ -1049,7 +1049,7 @@ function addrGuessGeo(g){ if (!g || g.err) return null; const il = ilFind(g.prov
   for (const k of ['county', 'town', 'city_district', 'district', 'municipality', 'city', 'suburb', 'village']) { const d = g[k] && ilceFind(TR_IL[il], g[k]); if (d) return {province: TR_IL[il], city: d}; }
   return null; }
 function addrSug(A, o){ const a = A.edit[o.gid] || addrForm(o.addr || {}); if (!addrIssues(a, o).some(i => ADDR_NEED.test(i[1]))) return null;
-  const same = x => x && trFold(x.city) === trFold(a.city) && trFold(x.province) === trFold(a.province);
+  const same = x => x && x.city === String(a.city || '').trim() && trFold(x.province) === trFold(a.province); // ilçe yazımı (büyük harf, Türkçe karakter) farkı da öneri sayılır
   const t = addrGuessText(a), G = (A.geo || {})[o.gid], g = addrGuessGeo(G), lat = o.addr && o.addr.latitude;
   const R = (A.res || {})[o.gid]; if (R && R.pick && (!(t && g) || [t.city, g.city].includes(R.pick.city) || !t || !g)) return same(R.pick) ? null : {...R.pick, src: 'arastirma', why: R.why};
   if (t && g && (t.province !== g.province || t.city !== g.city)) return {conflict: true, t, g, busy: R && R.busy};
@@ -2337,7 +2337,7 @@ function kpAddrHtml(){ const K = S.kpa = S.kpa || {}; kpaLoad(false); K.edit = K
   let h = `<div class="small muted" style="margin:0 0 10px">${fmtN(L.length)} sipariş kargolanmayı bekliyor · <b style="color:var(--kb)">barkod şimdilik Kristal Panel'den</b></div>`;
   if (!L.length) return h + `<div class="panel empty"><h4>Hazırlanacak sipariş yok</h4><p>Kristal Bardak'ın yeni siparişleri burada görünür.</p></div>`;
   for (const o of L) { const g = 'kp:' + o.id, e = K.edit[o.id], f = e || kpForm(o), is = addrIssues(f, o), busy = K.busy === o.id;
-    let sg = ''; if (is.some(i => ADDR_NEED.test(i[1]))) { const t = addrGuessText(f), R = K.res[o.id], same = (x) => x && trFold(x.city) === trFold(f.city) && trFold(x.province) === trFold(f.province);
+    let sg = ''; if (is.some(i => ADDR_NEED.test(i[1]))) { const t = addrGuessText(f), R = K.res[o.id], same = (x) => x && x.city === String(f.city || '').trim() && x.province === String(f.province || '').trim();
       const pick = t && !same(t) ? {...t, why: 'adresin içinde yazıyor'} : R && R.pick && !same(R.pick) ? {...R.pick, why: '🔎 araştırıldı: ' + R.why} : null;
       if (!t && !R) { K.res[o.id] = {busy: true}; addrResearch({edit: {}}, {gid: g, addr: null, _f: f}, {none: true}).then(r => { K.res[o.id] = r; if (S.tab === 'addr') render(); }).catch(() => { K.res[o.id] = {fail: true}; }); }
       sg = pick ? `<div class="banner" style="margin:0;background:var(--kb-soft)"><div class="row" style="gap:6px;flex-wrap:wrap;align-items:center"><span class="small">📍 Önerilen: <b>${esc(pick.city)} / ${esc(pick.province)}</b> <span class="muted">· ${esc(pick.why)}</span></span><button class="btn sm primary" type="button" data-act="kpa-sug" data-id="${o.id}" data-p="${esc(pick.province)}" data-c="${esc(pick.city)}">Uygula</button></div></div>`
