@@ -1392,7 +1392,7 @@ async function suratPrint(list){
       const p = { orderNo: sh.order_no, date: sh.at, tracking: sh.tracking || sh.ref, codeLabel: sh.tracking ? 'Sürat takip no: ' : 'Sürat barkodu: ', per, first: 4, noEmpty: true,
         to: { name: a.name || '', addr: [a.adres, a.zip].filter(Boolean).join(' · '), city: `${a.ilce || ''} / ${a.il || ''}`.toLocaleUpperCase('tr-TR'), phone: tel },
         cod: a.codTip ? codTxt(a.codTip, a.cod).toLocaleUpperCase('tr-TR') : '',
-        kb: !!a.kb, lines: lblSetLines((sh.lines || []).map(l => ({ name: l.name, code: l.code, factor: l.factor, qty: l.qty, unit: a.kb && !(Number(l.unit) > 0) ? kbUnit(sh) : l.unit, image: l.image })).sort(lhCmp)), /* LH koduna göre küçükten büyüğe; set ise altına içindekiler */
+        kb: !!a.kb, bs: a.bs || '', lines: lblSetLines((sh.lines || []).map(l => ({ name: l.name, code: l.code, factor: l.factor, qty: l.qty, unit: a.kb && !(Number(l.unit) > 0) ? kbUnit(sh) : l.unit, image: l.image })).sort(lhCmp)), /* LH koduna göre küçükten büyüğe; set ise altına içindekiler */
         total: a.kb && Number(a.cod) > 0 ? Number(a.cod) : (sh.lines || []).reduce((t, l) => t + (Number(l.unit) || 0) * (Number(l.qty) || 0), 0) };
       for (let i = 0; i < Math.max(1, sh.adet || 1); i++) drawLabelPages(p, w, h, '', mk); } // her koliye bir etiket
     await deliverPdf(doc.output(), `surat-etiket-${list.length === 1 ? list[0].ref : list.length + '-gonderi'}-${todayTR()}.pdf`, list.reduce((t, x) => t + Math.max(1, x.adet || 1), 0));
@@ -2396,9 +2396,9 @@ function bsStage(o){ const k = o.k || {}, d = String(k.durum || '').toLocaleLowe
   if (o.status === 'iade' || o.status === 'refunded') return 'iin';
   return 'iptal'; }
 function bsLoad(force){ const B = S.bsa = S.bsa || {}; if ((B.loading && Date.now() - B.lt < 25000) || (!force && B.list && Date.now() - B.at < 60000)) return; B.loading = true; B.lt = Date.now();
-  api('/api/bs/list', force ? {force: 1} : {}).then(r => { B.list = r.orders || []; B.at = Date.now(); B.err = ''; }).catch(e => { B.err = errText(e); }).finally(() => { B.loading = false; if (S.tab === 'addr') render(); }); }
+  api('/api/bs/list', force ? {force: 1} : {}).then(r => { B.list = r.orders || []; B.labels = new Set(r.labels || []); B.at = Date.now(); B.err = ''; }).catch(e => { B.err = errText(e); }).finally(() => { B.loading = false; if (S.tab === 'addr') render(); }); }
 function bsAddrHtml(A){ const B = S.bsa = S.bsa || {}; bsLoad(false); if (A.view === 'printed') A.view = 'done';
-  const CH = [['bad', 'Sorunlu'], ['pending', 'Sürat bekleyen'], ['done', 'Sürat kayıtlı'], ['transit', 'Sürat yolda'], ['delivered', 'Sürat teslim edildi'], ['iyol', 'İade dönüş yolunda'], ['iin', 'İade depoya ulaştı'], ['all', 'Tümü']];
+  const CH = [['bad', 'Sorunlu'], ['pending', 'Sürat bekleyen'], ['done', 'Sürat kayıtlı'], ['transit', 'Sürat yolda'], ['delivered', 'Sürat teslim edildi'], ['iyol', 'İade dönüş yolunda'], ['iin', 'İade depoya ulaştı'], ['iptal', 'İptal'], ['all', 'Tümü']];
   const cnt = {}; for (const o of B.list || []) { const t = bsStage(o); cnt[t] = (cnt[t] || 0) + 1; } cnt.all = (B.list || []).length;
   let h = `${adBrandTabs()}<div style="margin:2px 0 14px"><h2 class="sec" style="color:var(--tm)">Beş Site · Adres düzeltme ve kargo</h2><p class="lead small">Erişte Makinası, Patates Dilimleyici, Basmalı Çırpıcı, Tava Tutucu ve Kollu Rende siparişleri. Kargo durumu Beş Site panelinin Sürat takibinden gelir; barkod şimdilik <a href="${BS_PANEL}" target="_blank" rel="noopener">Beş Site panelinden</a> (Sürat'e kaydet).</p></div>
   <div class="filters" style="margin-bottom:10px;flex-wrap:wrap;gap:8px"><div class="chips">${CH.map(([v, t]) => `<button class="chip" data-act="ad-view" data-id="${v}" aria-pressed="${A.view === v}">${t}${cnt[v] ? ` <b>${fmtN(cnt[v])}</b>` : ''}</button>`).join('')}</div>
@@ -2408,6 +2408,7 @@ function bsAddrHtml(A){ const B = S.bsa = S.bsa || {}; bsLoad(false); if (A.view
   const ST = {processing: 'Yeni', 'on-hold': 'Beklemede', kargoda: 'Kargolandı', completed: 'Teslim edildi', teslimsiz: 'Teslim alınmadı', iade: 'İade edildi', refunded: 'İade edildi', cancelled: 'İptal'};
   const addrCol = A.view === 'bad' || A.view === 'pending';
   h += `<div class="small muted" style="margin:0 0 10px">${fmtN(L.length)} sipariş${B.at ? ' · ' + esc(new Date(B.at).toLocaleTimeString('tr-TR', {hour: '2-digit', minute: '2-digit'})) : ''}</div>`;
+  if (A.view === 'pending' && L.length) h += `<div class="row" style="gap:8px;flex-wrap:wrap;margin:0 0 10px;align-items:center"><button class="btn primary" data-act="bs-ship" data-id="bulk" ${B.shipBusy ? 'disabled' : ''}>${B.shipBusy === 'bulk' ? 'Kargoya veriliyor… ' + esc(B.shipProg || '') : `🚚 Hepsini kargoya ver (${fmtN(L.length)})`}</button><span class="small muted">Sürat kapıda ödeme carisi · kod BS + sipariş no · etiketler hemen açılır · Beş Site panelinde "Kargolanmayı bekliyor"a geçer</span></div>`;
   if (!L.length) return h + `<div class="panel empty"><h4>Sipariş yok</h4></div>`;
   h += `<div class="tbl-wrap" style="margin-bottom:14px"><table class="t"><thead><tr><th>Sipariş</th><th>Müşteri</th>${addrCol ? '<th>Adres</th>' : ''}<th>Sürat</th><th class="r">Tutar</th></tr></thead><tbody>`;
   for (const o of L) { const k = o.k || {}, st = bsStage(o), il = TR_IL[o.il - 1] || '';
@@ -2415,7 +2416,7 @@ function bsAddrHtml(A){ const B = S.bsa = S.bsa || {}; bsLoad(false); if (A.view
       <td>${esc(o.name)}<div class="small muted">${esc([o.ilce, il].filter(Boolean).join(' / '))}</div><div class="small muted">${(o.items || []).map(i => esc(i.n) + (i.q > 1 ? ' ×' + fmtN(i.q) : '')).join(', ')}</div>${o.phone ? `<div class="small"><a href="tel:${esc(o.phone)}">${esc(o.phone)}</a></div>` : ''}</td>
       ${addrCol ? `<td class="small">${esc(o.addr)}${o.uyari ? `<div><span class="pill p-bad">${esc(o.uyari)}</span></div>` : ''}${o.note ? `<div class="muted">Not: ${esc(o.note)}</div>` : ''}</td>` : ''}
       <td class="small">${k.takip ? `<span class="mono">${esc(k.takip)}</span>` : k.kod ? `<span class="mono">${esc(k.kod)}</span>` : '<span class="muted">—</span>'}<div><span class="pill ${st === 'delivered' ? 'p-good' : st === 'iptal' ? 'p-mute' : st === 'iyol' || st === 'iin' || st === 'bad' ? 'p-bad' : st === 'transit' ? 'p-brass' : 'p-warn'}">${esc(ST[o.status] || o.status)}</span></div>${k.durum ? `<div class="muted">${esc(k.durum)}${k.yer ? ' · ' + esc(k.yer) : ''}</div>` : ''}${k.neden ? `<div class="muted">${esc(k.neden)}</div>` : ''}</td>
-      <td class="r small">${tlS(o.total)}<div class="muted">${o.odeme === 'kart' ? 'kapıda kart' : o.odeme === 'nakit' ? 'kapıda nakit' : esc(o.odeme || '')}</div></td></tr>`; }
+      <td class="r small">${tlS(o.total)}<div class="muted">${o.odeme === 'kart' ? 'kapıda kart' : o.odeme === 'nakit' ? 'kapıda nakit' : esc(o.odeme || '')}</div>${(st === 'pending' || st === 'bad') ? `<div style="margin-top:6px"><button class="btn sm ${st === 'bad' ? '' : 'primary'}" data-act="bs-ship" data-id="${o.id}" ${B.shipBusy ? 'disabled' : ''}>${B.shipBusy === o.id ? 'Veriliyor…' : 'Kargoya ver'}</button></div>` : (B.labels && B.labels.has(o.id)) ? `<div style="margin-top:6px"><button class="btn sm" data-act="bs-label" data-id="${o.id}">Etiket</button></div>` : ''}</td></tr>`; }
   return h + `</tbody></table></div>`; }
 function kpAddrHtml(){ const K = S.kpa = S.kpa || {}; kpaLoad(false); K.edit = K.edit || {}; K.res = K.res || {};
   if (K.err && !K.list) return `<div class="banner bad"><div>${esc(K.err)}</div></div>`; if (!K.list) return loading();
@@ -3890,7 +3891,7 @@ function drawLabelPages(p, W, H, sid, mk){
       if (p.tracking) { let sz = 3; const t = (p.codeLabel || 'Kargo Kampanya Kodu: ') + p.tracking; font(c, sz, false); while (c.measureText(t).width > bw && sz > 2.2) { sz -= 0.1; font(c, sz, false); } c.fillText(t, bx, yR); yR += mm(sz * 1.15); }
       // logo barkodla aynı dikey merkezde
       const lgW = bx - m - mm(4), lgH = lgW * 352 / 900, lgY = by + (bh - lgH) / 2;
-      if (p.kb && KB_LOGO.complete && KB_LOGO.naturalWidth) { const r = KB_LOGO.naturalWidth / KB_LOGO.naturalHeight, w2 = Math.min(lgW, lgH * 1.15 * r), h2 = w2 / r; c.drawImage(KB_LOGO, m, by + (bh - h2) / 2, w2, h2); } /* Kristal Bardak siparişi */ else if (LABEL_LOGO.complete && LABEL_LOGO.naturalWidth) c.drawImage(LABEL_LOGO, m, lgY, lgW, lgH); else if (!c.isPdf) drawLogo(c, m - mm(1), m - mm(1), mm(24));
+      if (p.bs) { let sz = 5.2; c.fillStyle = '#000'; font(c, sz, true); while (c.measureText(p.bs).width > lgW && sz > 3) { sz -= 0.2; font(c, sz, true); } c.fillText(p.bs, m, lgY + lgH / 2 + mm(sz * 0.35)); } /* Beş Site: site adı */ else if (p.kb && KB_LOGO.complete && KB_LOGO.naturalWidth) { const r = KB_LOGO.naturalWidth / KB_LOGO.naturalHeight, w2 = Math.min(lgW, lgH * 1.15 * r), h2 = w2 / r; c.drawImage(KB_LOGO, m, by + (bh - h2) / 2, w2, h2); } /* Kristal Bardak siparişi */ else if (LABEL_LOGO.complete && LABEL_LOGO.naturalWidth) c.drawImage(LABEL_LOGO, m, lgY, lgW, lgH); else if (!c.isPdf) drawLogo(c, m - mm(1), m - mm(1), mm(24));
       // müşteri adı: logonun altında, çizginin hemen üstünde (kampanya kodu satırıyla aynı hizada biter)
       font(c, 2.8, false); const nl = wrapText(c, custName, bx - m - mm(3)), lh = mm(3.5);
       const ruleY = Math.max(yR, lgY + lgH + nl.length * lh) + mm(0.8);
@@ -5796,6 +5797,16 @@ document.addEventListener('click', async e => {
       try { await api('/api/kpaddr/save', {id: o.id, name: `${f.firstName} ${f.lastName}`.trim(), phone: f.phone, city: il != null ? TR_IL[il] : f.province, district: d || f.city, address: f.address1}); delete K.edit[id]; K.at = 0; toast(`#${o.id} adresi kaydedildi.`); kpaLoad(true); } catch (err) { toast(errText(err), true); }
       K.busy = null; render(); break; }
     case 'bs-sync': bsLoad(true); render(); break;
+    case 'bs-label': { try { const r = await api('/api/bs/ships', {ids: String(id).split(',').map(Number)}); if (!r.ships.length) { toast('Etiket bulunamadı (Beş Site panelinden verilmiş olabilir).', true); break; } await suratPrint(r.ships); } catch (err) { toast(errText(err), true); } break; }
+    case 'bs-ship': { const B = S.bsa || {}, bulk = id === 'bulk', L = (B.list || []).filter(o => bulk ? bsStage(o) === 'pending' : String(o.id) === id); if (!L.length || B.shipBusy) break;
+      const one = L[0], il1 = TR_IL[one.il - 1] || '';
+      if (!(await confirmBox(bulk ? `Sürat bekleyen ${fmtN(L.length)} Beş Site siparişi Sürat'a verilsin mi? Etiketler hemen açılır.` : `#${one.id} ${esc(one.name)} · ${esc([one.ilce, il1].filter(Boolean).join(' / '))} · <b>${tlS(one.total)} ${one.odeme === 'kart' ? 'kapıda kart' : 'kapıda nakit'}</b> Sürat'a verilsin mi?${one.uyari ? `<br><br><b style="color:var(--bad)">Uyarı: ${esc(one.uyari)}</b>` : ''}<br><br><span class="small">Etiket hemen açılır.</span>`, 'Kargoya ver'))) break;
+      B.shipBusy = bulk ? 'bulk' : one.id; const ships = [], errs = [], warns = []; let k = 0; render();
+      for (const o of L) { B.shipProg = `${k}/${L.length}`; render(); try { const r = await api('/api/bs/ship', {id: o.id}); if (r.ship) ships.push(r.ship); if (r.warn) warns.push(`#${o.id}: ${r.warn}`); } catch (err) { errs.push(`#${o.id}: ${errText(err)}`); } k++; }
+      B.shipBusy = null; B.shipProg = ''; bsLoad(true); render();
+      if (ships.length) { try { await suratPrint(ships); } catch (e) {} }
+      if (warns.length) toast(warns[0], true); else if (errs.length) toast(`${fmtN(errs.length)} sipariş kargoya verilemedi: ${errs.slice(0, 2).join(' · ')}`, true); else toast(`${fmtN(ships.length)} sipariş Sürat'a verildi.`);
+      break; }
     case 'ad-brand': { S.adBrand = id === 'kb' || id === 'bs' ? id : 'lh'; try { localStorage.setItem('lb_adbrand', S.adBrand); } catch (e) {} const A = aS(); if (A.sel) A.sel.clear(); render(); break; }
     case 'unmerge': { const it = (S.sheet.list || []).find(x => x.key === id); if (!it || !confirm(`"${it.name}" ürününün birleştirmesi geri alınsın mı?`)) break; S.sheet.busy = id; renderSheet(true);
       await run(async () => { try { await api('/api/products/unmerge', {key: id}); toast('Birleştirme geri alındı.'); S.sheet.list = (S.sheet.list || []).filter(x => x.key !== id); S.kb = undefined; } finally { if (S.sheet) { S.sheet.busy = null; renderSheet(true); } } }); break; }

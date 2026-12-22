@@ -201,6 +201,7 @@ async function init0(env) {
   // Shopify adres düzeltmeleri: eski / yeni adres saklanır (geri alma için)
   await env.DB.prepare('CREATE TABLE IF NOT EXISTS sh_addr_log(id INTEGER PRIMARY KEY AUTOINCREMENT, gid TEXT, order_no TEXT, before TEXT, after TEXT, at TEXT)').run();
   // Sürat Kargo gönderileri: kendi barkodumuz (OzelKargoTakipNo) ve Sürat'a bildirilen adres
+  await env.DB.prepare('CREATE TABLE IF NOT EXISTS bs_ship(id INTEGER PRIMARY KEY, ref TEXT, tracking TEXT, adet INTEGER, desi REAL, addr TEXT, lines TEXT, msg TEXT, at TEXT, site TEXT)').run(); // Beş Site gönderileri (takip WordPress eklentisinde; Backstage Sürat takibine girmez)
   await env.DB.prepare('CREATE TABLE IF NOT EXISTS sr_ship(ref TEXT PRIMARY KEY, gid TEXT, order_no TEXT, adet INTEGER, desi REAL, addr TEXT, lines TEXT, msg TEXT, at TEXT)').run();
   await env.DB.prepare('CREATE INDEX IF NOT EXISTS sr_ship_gid ON sr_ship(gid)').run();
   for (const c of ['tracking TEXT', 'track_at TEXT', 'track_msg TEXT', 'fulfilled_at TEXT', 'fulfill_err TEXT', 'exported_at TEXT', 'mode TEXT', 'acct TEXT', 'printed_at TEXT', 'live_durum TEXT', 'live_yer TEXT', 'live_at TEXT', 'live_teslim TEXT', 'live_und INTEGER']) { try { await env.DB.prepare('ALTER TABLE sr_ship ADD COLUMN ' + c).run(); } catch (e) {} }
@@ -469,7 +470,8 @@ async function kpImportShips(env) {
 }
 // Site siparişi: Kristal Panel /api/order ile aynı alanlar ve kurallar; anahtar KP_ORDER_KEY (x-api-key ya da Bearer)
 /* ---------- Beş Site (eristemakinasi.com WooCommerce, arkadaşın paneli yerinde kalır): REST API ---------- */
-const WC_BASE = 'https://eristemakinasi.com/wp-json/wc/v3', BS_CACHE = { list: null, at: 0 };
+const WC_BASE = 'https://eristemakinasi.com/wp-json/wc/v3', BS_CACHE = { list: null, at: 0 }, BS_IL = ['Adana','Adıyaman','Afyonkarahisar','Ağrı','Amasya','Ankara','Antalya','Artvin','Aydın','Balıkesir','Bilecik','Bingöl','Bitlis','Bolu','Burdur','Bursa','Çanakkale','Çankırı','Çorum','Denizli','Diyarbakır','Edirne','Elazığ','Erzincan','Erzurum','Eskişehir','Gaziantep','Giresun','Gümüşhane','Hakkari','Hatay','Isparta','Mersin','İstanbul','İzmir','Kars','Kastamonu','Kayseri','Kırklareli','Kırşehir','Kocaeli','Konya','Kütahya','Malatya','Manisa','Kahramanmaraş','Mardin','Muğla','Muş','Nevşehir','Niğde','Ordu','Rize','Sakarya','Samsun','Siirt','Sinop','Sivas','Tekirdağ','Tokat','Trabzon','Tunceli','Şanlıurfa','Uşak','Van','Yozgat','Zonguldak','Aksaray','Bayburt','Karaman','Kırıkkale','Batman','Şırnak','Bartın','Ardahan','Iğdır','Yalova','Karabük','Kilis','Osmaniye','Düzce'];
+const BS_SITE_AD = { 'eristemakinasi.com': 'Erişte Makinası', 'patatesezici.com': 'Patates Dilimleyici', 'basmalicirpici.com': 'Basmalı Çırpıcı', 'tavatutucu.com': 'Tava Tutucu', 'kollurende.com': 'Kollu Rende' };
 async function wcApi(env, path, opt = {}) {
   if (!env.WC_KEY || !env.WC_SECRET) return { ok: false, error: 'WC_KEY/WC_SECRET tanımlı değil' };
   const r = await fetch(WC_BASE + path, { method: opt.method || 'GET', headers: { authorization: 'Basic ' + btoa(env.WC_KEY + ':' + env.WC_SECRET), 'content-type': 'application/json', 'user-agent': 'LilyaBackstage/1.0' }, body: opt.body ? JSON.stringify(opt.body) : undefined, signal: AbortSignal.timeout(opt.timeout || 20000) }).catch(e => ({ ok: false, status: 0, headers: new Headers(), text: async () => 'Beş Site yanıt vermedi (' + (e && e.name === 'TimeoutError' ? 'zaman aşımı' : String(e && e.message || e)) + ')' }));
@@ -4070,7 +4072,40 @@ async function api(req, env, path, ctx) {
           items: (o.line_items || []).map(i => ({ n: i.name, sku: i.sku, q: i.quantity })), total: Number(o.total) || 0, odeme: M(o, '_bs_odeme') || (o.payment_method === 'cod' ? 'nakit' : o.payment_method), uyari: M(o, '_bs_uyari'), note: o.customer_note || '',
           k: { kod: M(o, '_bs_kargo_kod'), takip: M(o, '_bs_kargo_takip'), durum: M(o, '_bs_kargo_durum'), yer: M(o, '_bs_kargo_yer'), tur: M(o, '_bs_kargo_tur'), tutar: Number(M(o, '_bs_kargo_tutar')) || 0, iade: M(o, '_bs_kargo_iade'), neden: M(o, '_bs_kargo_neden'), bakildi: Number(M(o, '_bs_kargo_bakildi')) || 0 } }; });
       BS_CACHE.at = now; }
-    return json({ ok: true, at: BS_CACHE.at, orders: BS_CACHE.list }); }
+    const lb = (await env.DB.prepare('SELECT id FROM bs_ship').all()).results.map(r => r.id);
+    return json({ ok: true, at: BS_CACHE.at, orders: BS_CACHE.list, labels: lb }); }
+  if (path === '/api/bs/ships') { // Beş Site etiketleri (Backstage'den verilen gönderiler)
+    const ids = (Array.isArray(body.ids) ? body.ids : []).map(Number).filter(x => x > 0).slice(0, 200); if (!ids.length) return json({ ok: true, ships: [] });
+    const rows = await selectIn(env, 'SELECT * FROM bs_ship', 'id', ids);
+    return json({ ok: true, ships: rows.map(r => ({ ref: r.ref, gid: 'bs:' + r.id, order_no: r.ref, adet: r.adet, desi: r.desi, at: r.at, tracking: r.tracking || null, mode: 'bs', printed_at: r.at, addr: JSON.parse(r.addr || '{}'), lines: JSON.parse(r.lines || '[]') })) }); }
+  if (path === '/api/bs/ship') { // Beş Site siparişi Sürat'a (kapıda ödeme carisi), kod BS+sipariş no (WordPress eklentisiyle aynı); siparişe kargo kodu yazılır
+    const id = Number(body.id) || 0; if (!(id > 0)) return bad('Sipariş bulunamadı.');
+    if (await env.DB.prepare('SELECT 1 FROM bs_ship WHERE id=?1').bind(id).first()) return bad('Bu siparişin Sürat gönderisi zaten Backstage\'den açılmış.');
+    if ((await getSetting(env, 'sr_mode')) !== 'api') return bad('Sürat web servis modu kapalı.');
+    const cr = await srCreds(env, 'cod'); if (cr.acct !== 'cod' || !cr.pass) return bad('Sürat kapıda ödeme carisi bağlı değil.');
+    const w = await wcApi(env, '/orders/' + id); if (!w.ok || !w.data) return bad('Beş Site siparişi okunamadı: ' + ((w.data && w.data.message) || w.text || ('kod ' + w.status)), 502);
+    const o = w.data, M = (k) => { const m = (o.meta_data || []).find(x => x.key === k); return m ? m.value : ''; };
+    if (!['processing', 'on-hold'].includes(o.status)) return bad('Bu sipariş "Yeni" durumunda değil (' + o.status + ').');
+    if (M('_bs_kargo_kod')) return bad('Bu siparişin Sürat kaydı zaten var: ' + M('_bs_kargo_kod') + ' (Beş Site panelinden kaydedilmiş).');
+    const a = o.shipping && o.shipping.address_1 ? o.shipping : o.billing, name = [a.first_name, a.last_name].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
+    const adres = [a.address_1, a.address_2].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim(), il = /^TR\d\d$/.test(a.state || '') ? BS_IL[Number(a.state.slice(2)) - 1] || '' : '', ilce = String(a.city || '').trim();
+    const tel = (() => { let d = String(a.phone || (o.billing || {}).phone || '').replace(/\D/g, ''); if (d.startsWith('90') && d.length === 12) d = d.slice(2); if (d.startsWith('0') && d.length === 11) d = d.slice(1); return d; })();
+    const miss = [!name && 'ad soyad', !adres && 'adres', !ilce && 'ilçe', !il && 'il', !/^5\d{9}$/.test(tel) && 'cep telefonu'].filter(Boolean); if (miss.length) return bad('Adreste eksik var: ' + miss.join(', ') + '.');
+    const site = M('_bs_site') || o.created_via || '', L = (o.line_items || []).map(l => ({ name: l.name, sku: l.sku || '', qty: Number(l.quantity) || 1, code: '', factor: 1, unit: Number(l.price) || 0, image: '' }));
+    const cod = r2(Number(o.total) || 0), codTip = M('_bs_odeme') === 'kart' ? 2 : 1; if (!(cod > 0)) return bad('Sipariş tutarı 0; kapıda ödeme tutarı yok.');
+    const adet = Math.max(1, Math.min(20, parseInt(body.adet, 10) || 1)), desi = Math.max(0.5, Math.min(300, Number(String(body.desi || cr.desi || 2).replace(',', '.')) || 2));
+    const ref = 'BS' + id, icerik = L.map(l => `${l.qty}x ${l.sku || l.name}`).join(', ').slice(0, 100);
+    const g = { kisikurum: name, aliciadresi: adres, il, ilce, telefoncep: tel, telefonev: '', telefonis: '', email: '', alicikodu: '', kargoturu: 3, odemetipi: 1, adet, birimdesi: desi, desi, birimkg: 1, kg: 1, kargoicerigi: icerik, ozelkargotakipno: ref, referansno: ref, kapidanodemetahsilattipi: codTip, kapidanodemetutari: cod, ekhizmetler: '', sevkadresi: '', teslimsekli: 1, irsaliyeserino: 'BS', irsaliyesirano: String(id) };
+    let res; try { res = await srSendRest(cr, g); } catch (e) { await setSetting(env, 'sr_err', iso() + ' · BS' + id + ' · ' + String(e.message || e).slice(0, 200)); return bad(e.dup ? 'Sürat\'te ' + ref + ' zaten kayıtlı (Beş Site panelinden verilmiş olabilir). Panelde kontrol et.' : String(e.message || e)); }
+    try { const q = await srQueryRest(cr, ref); if (q.no) res.barcode = q.no; } catch (e) {}
+    const addr = { name, adres, il, ilce, zip: '', tel, email: '', icerik, codTip, cod, bs: BS_SITE_AD[site] || site }, at = iso();
+    await env.DB.prepare('INSERT OR REPLACE INTO bs_ship(id, ref, tracking, adet, desi, addr, lines, msg, at, site) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)').bind(id, ref, res.barcode || '', adet, desi, JSON.stringify(addr), JSON.stringify(L), res.msg, at, site).run();
+    const meta = [{ key: '_bs_kargo_kod', value: ref }, { key: '_bs_kargo_tur', value: 'kapida' }, { key: '_bs_kargo_tutar', value: String(cod) }, { key: '_bs_kargo_sira', value: '1' }]; if (res.barcode) meta.push({ key: '_bs_kargo_takip', value: res.barcode });
+    const up = await wcApi(env, '/orders/' + id, { method: 'PUT', body: { meta_data: meta } });
+    let warn = ''; if (!up.ok) warn = 'Sürat kaydı açıldı ama WordPress siparişine yazılamadı (' + ((up.data && up.data.message) || up.status) + '). Beş Site panelinde bu siparişe tekrar "Sürat\'e kaydet" BASMA.';
+    try { await wcApi(env, '/orders/' + id + '/notes', { method: 'POST', body: { note: `Sürat Kargo'ya kaydedildi (Lilya Backstage): ${ref}, kapıda ${cod.toLocaleString('tr-TR')} TL tahsil edilecek${codTip === 2 ? ' (kredi kartı)' : ''}.` } }); } catch (e) {}
+    BS_CACHE.at = 0;
+    return json({ ok: true, warn, ship: { ref, gid: 'bs:' + id, order_no: ref, adet, desi, at, tracking: res.barcode || null, mode: 'bs', printed_at: at, addr, lines: L } }); }
   if (path === '/api/bs/raw') { // Beş Site (WooCommerce) bağlantı denemesi: son siparişler ham hâliyle (salt okuma)
     const r = await wcApi(env, '/orders?per_page=' + Math.min(20, Math.max(1, Number(body.n) || 3)) + (body.status ? '&status=' + encodeURIComponent(body.status) : ''));
     const st = body.statuses ? await wcApi(env, '/reports/orders/totals') : null; return json({ ...r, statuses: st && st.data }); }
