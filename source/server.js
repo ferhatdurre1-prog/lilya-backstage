@@ -416,16 +416,17 @@ const kpAgo = (d) => new Date(Date.now() + 3 * 3600000 - d * 86400000).toISOStri
 const KP_PKEY = { kristal: 'p-L~130~LYAHOME1731', elmas: 'p-KB-ELMAS' };
 async function kpStockSync(env) {
   if (!env.KDB) return; const from = await getSetting(env, 'kp_stock_from'); if (!from) return;
+  let from2 = await getSetting(env, 'kp_stock_order_from'); if (!from2) { from2 = new Date(Date.now() + 3 * 3600000).toISOString().slice(0, 19).replace('T', ' '); await setSetting(env, 'kp_stock_order_from', from2); } // bu andan sonra gelen siparişler gelince düşer (öncekiler kargoya verilince)
   await env.DB.prepare('CREATE TABLE IF NOT EXISTS kp_stock(oid INTEGER PRIMARY KEY, e INTEGER, k INTEGER, at TEXT)').run();
   // başlangıçtan sonra kargoya verilenler + başlangıçtan önce kargoya verilip sonra depoya dönen / iptal edilenler (sayımda zaten çıkmış sayılırlar)
-  const rows = (await env.KDB.prepare(`SELECT o.id, o.status, o.qty_elmas, o.qty_kristal, NOT EXISTS (SELECT 1 FROM order_log l WHERE l.order_id=o.id AND l.to_status='kargoda' AND l.ts >= ?1) pre FROM orders o
-    WHERE EXISTS (SELECT 1 FROM order_log l WHERE l.order_id=o.id AND l.to_status='kargoda' AND l.ts >= ?1) OR (EXISTS (SELECT 1 FROM order_log l WHERE l.order_id=o.id AND l.to_status IN ('iade_depoda','iptal') AND l.ts >= ?1) AND EXISTS (SELECT 1 FROM order_log l WHERE l.order_id=o.id AND l.to_status='kargoda' AND l.ts < ?1))`).bind(from).all()).results || [];
+  const rows = (await env.KDB.prepare(`SELECT o.id, o.status, o.qty_elmas, o.qty_kristal, o.created_at >= ?2 neu, NOT EXISTS (SELECT 1 FROM order_log l WHERE l.order_id=o.id AND l.to_status='kargoda' AND l.ts >= ?1) pre FROM orders o
+    WHERE o.created_at >= ?2 OR EXISTS (SELECT 1 FROM order_log l WHERE l.order_id=o.id AND l.to_status='kargoda' AND l.ts >= ?1) OR (EXISTS (SELECT 1 FROM order_log l WHERE l.order_id=o.id AND l.to_status IN ('iade_depoda','iptal') AND l.ts >= ?1) AND EXISTS (SELECT 1 FROM order_log l WHERE l.order_id=o.id AND l.to_status='kargoda' AND l.ts < ?1))`).bind(from, from2).all()).results || [];
   if (!rows.length) return;
   const done = new Map(((await env.DB.prepare('SELECT oid, e, k FROM kp_stock').all()).results || []).map(r => [r.oid, r])), st = [];
   for (const o of rows) {
-    const on = ['kargoda', 'teslim', 'iade_yolda'].includes(o.status), we = on ? (o.qty_elmas || 0) : 0, wk = on ? (o.qty_kristal || 0) : 0, d = done.get(o.id) || (o.pre ? { e: o.qty_elmas || 0, k: o.qty_kristal || 0 } : { e: 0, k: 0 });
+    const on = o.neu ? !['iptal', 'iade_depoda'].includes(o.status) : ['kargoda', 'teslim', 'iade_yolda'].includes(o.status), we = on ? (o.qty_elmas || 0) : 0, wk = on ? (o.qty_kristal || 0) : 0, d = done.get(o.id) || (o.pre && !o.neu ? { e: o.qty_elmas || 0, k: o.qty_kristal || 0 } : { e: 0, k: 0 });
     const de = we - d.e, dk = wk - d.k; if (!de && !dk) continue;
-    const note = `Kristal Bardak #${o.id}${on ? '' : o.status === 'iade_depoda' ? ' · iade depoya ulaştı' : ' · iptal'}`;
+    const note = `Kristal Bardak #${o.id}${on ? (o.neu && !['kargoda', 'teslim', 'iade_yolda'].includes(o.status) ? ' · sipariş geldi' : '') : o.status === 'iade_depoda' ? ' · iade depoya ulaştı' : ' · iptal'}`;
     if (de) st.push(...changeQty(env, KP_PKEY.elmas, -de, { type: de > 0 ? 'out' : 'in', channel: 'kristal', note }));
     if (dk) st.push(...changeQty(env, KP_PKEY.kristal, -dk, { type: dk > 0 ? 'out' : 'in', channel: 'kristal', note }));
     st.push(env.DB.prepare('INSERT INTO kp_stock(oid, e, k, at) VALUES(?1,?2,?3,?4) ON CONFLICT(oid) DO UPDATE SET e=excluded.e, k=excluded.k, at=excluded.at').bind(o.id, we, wk, iso()));
@@ -480,6 +481,29 @@ async function bsSiteImg(site) { // ürünün WooCommerce resmi yok: sitenin sat
   if (!/^[a-z0-9.-]+\.com$/.test(site || '')) return ''; BS_CACHE.og = BS_CACHE.og || {}; const c = BS_CACHE.og[site]; if (c && Date.now() - c.at < 86400000) return c.u;
   let u = ''; try { const r = await fetch('https://' + site + '/', { headers: { 'user-agent': 'LilyaBackstage/1.0' }, signal: AbortSignal.timeout(8000) }); const t = (await r.text()).slice(0, 60000); const m = t.match(/<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']/i) || t.match(/<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:image["']/i); if (m && m[1].startsWith('https://' + site + '/')) u = m[1]; } catch (e) {}
   BS_CACHE.og[site] = { u, at: Date.now() }; return u; }
+/* Beş Site stoğu Backstage'de: eşlenen ürün (bs_map: sku → {k, from}) eşlemeden sonra gelen siparişte düşer, iptalde ve sağlam iadede geri gelir */
+async function bsMap(env) { try { return JSON.parse((await getSetting(env, 'bs_map')) || '{}') || {}; } catch (e) { return {}; } }
+async function bsStockSync(env, force) {
+  if (!env.WC_KEY) return; const M = await bsMap(env), froms = Object.values(M).map(x => x && x.from).filter(Boolean).sort(); if (!froms.length) return;
+  if (!force) { const last = Number(await getSetting(env, 'bs_stock_at')) || 0; if (Date.now() - last < 120000) return; } await setSetting(env, 'bs_stock_at', String(Date.now()));
+  await env.DB.prepare('CREATE TABLE IF NOT EXISTS bs_stock(oid INTEGER, sku TEXT, k TEXT, q INTEGER, at TEXT, PRIMARY KEY(oid, sku))').run();
+  await env.DB.prepare('CREATE TABLE IF NOT EXISTS bs_ret(id INTEGER PRIMARY KEY, at TEXT)').run();
+  const after = froms[0].replace(' ', 'T'), O = []; for (let pg = 1; pg <= 10; pg++) { const r = await wcApi(env, '/orders?per_page=100&page=' + pg + '&after=' + encodeURIComponent(after) + '&_fields=id,status,date_created,line_items'); if (!r.ok) return; O.push(...(r.data || [])); if ((r.data || []).length < 100) break; }
+  const done = new Map(((await env.DB.prepare('SELECT oid, sku, k, q FROM bs_stock').all()).results || []).map(r => [r.oid + '|' + r.sku, r])), ret = new Set(((await env.DB.prepare('SELECT id FROM bs_ret').all()).results || []).map(r => r.id)), st = [];
+  for (const o of O) { const created = String(o.date_created || '').replace('T', ' ').slice(0, 19), gone = ['cancelled', 'failed', 'trash', 'checkout-draft', 'pending'].includes(o.status) || ret.has(o.id);
+    const by = new Map(); for (const l of o.line_items || []) by.set(l.sku, (by.get(l.sku) || 0) + (Number(l.quantity) || 0));
+    for (const [sku, qty] of by) { const m = M[sku], d = done.get(o.id + '|' + sku); if (!d && (!m || !m.k || created < m.from)) continue;
+      const k = d ? d.k : m.k, want = gone ? 0 : qty, have = d ? d.q : 0, dl = want - have; if (!dl) continue;
+      st.push(...changeQty(env, k, -dl, { type: dl > 0 ? 'out' : 'in', channel: 'bessite', note: `Beş Site #${o.id}${dl > 0 ? ' · sipariş geldi' : ret.has(o.id) ? ' · iade depoya ulaştı' : ' · iptal'}` }));
+      st.push(env.DB.prepare('INSERT INTO bs_stock(oid, sku, k, q, at) VALUES(?1,?2,?3,?4,?5) ON CONFLICT(oid, sku) DO UPDATE SET q=excluded.q, at=excluded.at').bind(o.id, sku, k, want, iso())); } }
+  if (st.length) { st.push(REV(env)); for (let i = 0; i < st.length; i += 90) await env.DB.batch(st.slice(i, i + 90)); } }
+async function SELF_BS_LIST(env) { // WooCommerce'ten bütün Beş Site siparişleri → BS_CACHE (hata metni döner)
+  const all = []; for (let pg = 1; pg <= 10; pg++) { const r = await wcApi(env, '/orders?per_page=100&page=' + pg + '&orderby=date&order=desc'); if (!r.ok) return 'Beş Site bağlantısı: ' + (r.data && r.data.message || r.text || ('kod ' + r.status)); all.push(...(r.data || [])); if ((r.data || []).length < 100) break; }
+  BS_CACHE.list = all.filter(o => !['checkout-draft', 'pending', 'failed', 'trash'].includes(o.status)).map(bsRow); BS_CACHE.at = Date.now(); return ''; }
+function bsRow(o) { const M = (k) => { const m = (o.meta_data || []).find(x => x.key === k); return m ? m.value : ''; }, a = o.shipping && o.shipping.address_1 ? o.shipping : o.billing;
+  return { id: o.id, site: M('_bs_site') || o.created_via || '', at: o.date_created, status: o.status, name: [a.first_name, a.last_name].filter(Boolean).join(' '), phone: a.phone || (o.billing || {}).phone || '', il: /^TR\d\d$/.test(a.state || '') ? Number(a.state.slice(2)) : 0, ilce: a.city || '', addr: [a.address_1, a.address_2].filter(Boolean).join(' '), mah: M('_bs_mahalle'),
+    items: (o.line_items || []).map(i => ({ n: i.name, sku: i.sku, q: i.quantity })), total: Number(o.total) || 0, odeme: M('_bs_odeme') || (o.payment_method === 'cod' ? 'nakit' : o.payment_method), uyari: M('_bs_uyari'), note: o.customer_note || '',
+    k: { kod: M('_bs_kargo_kod'), takip: M('_bs_kargo_takip'), durum: M('_bs_kargo_durum'), yer: M('_bs_kargo_yer'), tur: M('_bs_kargo_tur'), tutar: Number(M('_bs_kargo_tutar')) || 0, iade: M('_bs_kargo_iade'), neden: M('_bs_kargo_neden'), bakildi: Number(M('_bs_kargo_bakildi')) || 0 } }; }
 const BS_SITE_AD = { 'eristemakinasi.com': 'Erişte Makinası', 'patatesezici.com': 'Patates Dilimleyici', 'basmalicirpici.com': 'Basmalı Çırpıcı', 'tavatutucu.com': 'Tava Tutucu', 'kollurende.com': 'Kollu Rende' };
 async function wcApi(env, path, opt = {}) {
   if (!env.WC_KEY || !env.WC_SECRET) return { ok: false, error: 'WC_KEY/WC_SECRET tanımlı değil' };
@@ -3156,7 +3180,7 @@ const P_DEPO = new Set(['/api/sync', '/api/products/lookup', '/api/products/scan
   '/api/shorder/create', '/api/shorder/products']);
 const P_DEPO_CONN = new Set(['/api/settings', '/api/export', '/api/restore', '/api/ingest/orders', '/api/ingest/products', '/api/shopify/push', '/api/shopify/products', '/api/shopify/sync', '/api/shopify/pause',
   '/api/bk/status', '/api/bk/sample', '/api/bk/sync', '/api/surat/mode', '/api/surat/settings', '/api/surat/diag', '/api/surat/probe', '/api/surat/schema', '/api/surat/trackdiag', '/api/finance/sync', '/api/trendyol/products-now', '/api/desi/set', '/api/audit/start', '/api/audit/fix']); // Bağlantılar & yedek (depoya kapalı)
-const P_DEPO_NO = new Set(['/api/home', '/api/bs/raw', '/api/kp/owner', '/api/kbpanel', '/api/kbp/profit', '/api/kbp/adsync', '/api/profit', '/api/reports', '/api/reports/products', '/api/reports/rebuild', '/api/orders/prof', '/api/orders/profdet', '/api/pricing', '/api/costs', '/api/costs/reset', '/api/ads', '/api/retcargo/analysis', '/api/undcargo/analysis', '/api/desi/status']);
+const P_DEPO_NO = new Set(['/api/home', '/api/bs/raw', '/api/bs/map', '/api/kp/owner', '/api/kbpanel', '/api/kbp/profit', '/api/kbp/adsync', '/api/profit', '/api/reports', '/api/reports/products', '/api/reports/rebuild', '/api/orders/prof', '/api/orders/profdet', '/api/pricing', '/api/costs', '/api/costs/reset', '/api/ads', '/api/retcargo/analysis', '/api/undcargo/analysis', '/api/desi/status']);
 const P_READ = new Set(['/api/home', '/api/kbpanel', '/api/kbp/profit', '/api/profit', '/api/orders/page', '/api/orders/get', '/api/orders/customer', '/api/orders/search', '/api/orders/prof', '/api/orders/profdet', '/api/reports', '/api/reports/products',
   '/api/pay/list', '/api/cari/list', '/api/cari/get', '/api/cari/merges', '/api/cari/imports', '/api/qna/list', '/api/shaddr/list', '/api/shaddr/transit', '/api/shaddr/shipped', '/api/srret/list',
   '/api/surat/status', '/api/shopify/status', '/api/products/listings', '/api/products/pending', '/api/products/merges', '/api/products/scan-index', '/api/products/lookup', '/api/pricing', '/api/audit',
@@ -4073,16 +4097,34 @@ async function api(req, env, path, ctx) {
     const { results } = await (term ? st.bind('%' + term + '%', term.replace(/^#/, '')) : st).all();
     return json({ ok: true, orders: results || [] }); }
   if (path === '/api/bs/list') { // Beş Site siparişleri (WooCommerce; Sürat bilgisi eklentinin kendi takibinden)
-    const now = Date.now(); if (!BS_CACHE.list || body.force || now - BS_CACHE.at > 45000) {
-      const all = []; for (let pg = 1; pg <= 10; pg++) { const r = await wcApi(env, '/orders?per_page=100&page=' + pg + '&orderby=date&order=desc'); if (!r.ok) return bad('Beş Site bağlantısı: ' + (r.data && r.data.message || r.text || ('kod ' + r.status)), 502); all.push(...(r.data || [])); if ((r.data || []).length < 100) break; }
-      const M = (o, k) => { const m = (o.meta_data || []).find(x => x.key === k); return m ? m.value : ''; };
-      BS_CACHE.list = all.filter(o => !['checkout-draft', 'pending', 'failed', 'trash'].includes(o.status)).map(o => { const a = o.shipping && o.shipping.address_1 ? o.shipping : o.billing;
-        return { id: o.id, site: M(o, '_bs_site') || o.created_via || '', at: o.date_created, status: o.status, name: [a.first_name, a.last_name].filter(Boolean).join(' '), phone: a.phone || (o.billing || {}).phone || '', il: /^TR\d\d$/.test(a.state || '') ? Number(a.state.slice(2)) : 0, ilce: a.city || '', addr: [a.address_1, a.address_2].filter(Boolean).join(' '), mah: M(o, '_bs_mahalle'),
-          items: (o.line_items || []).map(i => ({ n: i.name, sku: i.sku, q: i.quantity })), total: Number(o.total) || 0, odeme: M(o, '_bs_odeme') || (o.payment_method === 'cod' ? 'nakit' : o.payment_method), uyari: M(o, '_bs_uyari'), note: o.customer_note || '',
-          k: { kod: M(o, '_bs_kargo_kod'), takip: M(o, '_bs_kargo_takip'), durum: M(o, '_bs_kargo_durum'), yer: M(o, '_bs_kargo_yer'), tur: M(o, '_bs_kargo_tur'), tutar: Number(M(o, '_bs_kargo_tutar')) || 0, iade: M(o, '_bs_kargo_iade'), neden: M(o, '_bs_kargo_neden'), bakildi: Number(M(o, '_bs_kargo_bakildi')) || 0 } }; });
-      BS_CACHE.at = now; }
-    const lb = (await env.DB.prepare('SELECT id FROM bs_ship').all()).results.map(r => r.id);
-    return json({ ok: true, at: BS_CACHE.at, orders: BS_CACHE.list, labels: lb }); }
+    const now = Date.now(); if (!BS_CACHE.list || body.force || now - BS_CACHE.at > 45000) { const e = await SELF_BS_LIST(env); if (e) return bad(e, 502); }
+    const lb = (await env.DB.prepare('SELECT id FROM bs_ship').all()).results.map(r => r.id); let rt = []; try { rt = (await env.DB.prepare('SELECT id FROM bs_ret').all()).results.map(r => r.id); } catch (e) {}
+    return json({ ok: true, at: BS_CACHE.at, orders: BS_CACHE.list, labels: lb, rets: rt, map: await bsMap(env) }); }
+  if (path === '/api/bs/map') { // Beş Site ürünü ↔ Backstage stok ürünü
+    const M = await bsMap(env); if (body.sku) { const sku = String(body.sku).slice(0, 60), k = String(body.key || '');
+      if (k) { if (!(await env.DB.prepare('SELECT 1 FROM products WHERE key=?1').bind(k).first())) return bad('Ürün bulunamadı.'); if (!M[sku] || M[sku].k !== k) M[sku] = { k, from: new Date(Date.now() + 3 * 3600000).toISOString().slice(0, 19).replace('T', ' ') }; } else delete M[sku];
+      await setSetting(env, 'bs_map', JSON.stringify(M)); }
+    const r = await wcApi(env, '/products?per_page=50&_fields=id,name,sku', { timeout: 10000 });
+    return json({ ok: true, map: M, products: r.ok && Array.isArray(r.data) ? r.data.filter(p => p.sku).map(p => ({ sku: p.sku, name: p.name })) : [] }); }
+  if (path === '/api/bs/find') { // iade okutma: BS kodu ya da Sürat takip no → Beş Site siparişi
+    const code = String(body.code || '').trim().toUpperCase().replace(/\s+/g, ''); if (!code) return json({ found: false });
+    if (!BS_CACHE.list || Date.now() - BS_CACHE.at > 45000) { try { await SELF_BS_LIST(env); } catch (e) {} }
+    const L = BS_CACHE.list || [], o = L.find(x => 'BS' + x.id === code || (x.k && x.k.takip && String(x.k.takip).replace(/^0+/, '') === code.replace(/^0+/, ''))); if (!o) return json({ found: false, code, msg: 'Beş Site siparişi bulunamadı.' });
+    const M = await bsMap(env); let done = null; try { done = await env.DB.prepare('SELECT at FROM bs_ret WHERE id=?1').bind(o.id).first(); } catch (e) {}
+    const IMG = await bsImgs(env).catch(() => new Map()), og = await bsSiteImg(o.site);
+    return json({ found: true, ch: 'bes', bs: o.id, orderNo: 'BS' + o.id, name: o.name, il: [o.ilce, BS_IL[o.il - 1] || ''].filter(Boolean).join(' / '), total: o.total, cod: 1, done: !!done, doneMsg: done ? 'Bu iade zaten teslim alınmış. Tekrar stok eklenmez.' : '',
+      ret: o.k && o.k.durum ? { durum: o.k.durum + (o.k.yer ? ' · ' + o.k.yer : '') } : null, lines: (o.items || []).map(i => ({ name: i.n, sku: i.sku, qtyAll: i.q, pkey: (M[i.sku] && M[i.sku].k) || '', image: IMG.get(i.sku) || og || '' })) }); }
+  if (path === '/api/bs/ret') { // iade depoya ulaştı: WordPress'te "İade edildi", stok (eşlenmişse) geri gelir
+    const id = Number(body.id) || 0; if (!(id > 0)) return bad('Sipariş bulunamadı.');
+    await env.DB.prepare('CREATE TABLE IF NOT EXISTS bs_ret(id INTEGER PRIMARY KEY, at TEXT)').run();
+    if (await env.DB.prepare('SELECT 1 FROM bs_ret WHERE id=?1').bind(id).first()) return bad('Bu iade zaten teslim alınmış.');
+    const up = await wcApi(env, '/orders/' + id, { method: 'PUT', body: { status: 'iade' } }); if (!up.ok) return bad('WordPress siparişi güncellenemedi: ' + ((up.data && up.data.message) || up.text || up.status), 502);
+    try { await wcApi(env, '/orders/' + id + '/notes', { method: 'POST', body: { note: 'İade depoya ulaştı (Lilya Backstage).' } }); } catch (e) {}
+    await env.DB.prepare('INSERT INTO bs_ret(id, at) VALUES(?1,?2)').bind(id, iso()).run(); BS_CACHE.at = 0;
+    const before = new Map(((await env.DB.prepare('SELECT sku, k, q FROM bs_stock WHERE oid=?1').bind(id).all().catch(() => ({ results: [] }))).results || []).map(r => [r.sku, r]));
+    try { await bsStockSync(env, true); } catch (e) {}
+    const lines = [...before.values()].filter(r => r.q > 0).map(r => ({ pkey: r.k, qty: r.q }));
+    return json({ ok: true, lines, orderNo: 'BS' + id }); }
   if (path === '/api/bs/ships') { // Beş Site etiketleri (Backstage'den verilen gönderiler)
     const ids = (Array.isArray(body.ids) ? body.ids : []).map(Number).filter(x => x > 0).slice(0, 200); if (!ids.length) return json({ ok: true, ships: [] });
     const rows = await selectIn(env, 'SELECT * FROM bs_ship', 'id', ids), IMG = await bsImgs(env).catch(() => new Map()), OG = {}; for (const r of rows) if (r.site && !(r.site in OG)) OG[r.site] = await bsSiteImg(r.site);
@@ -6471,7 +6513,7 @@ export default {
     }
   },
   // Ana eşitleme her dakika; raporlar 2 dakikada bir ayrı çalışmada (sorgu sınırı ayrı sayılsın, eşitlemeyi yavaşlatmasın)
-  async scheduled(event, env, ctx) { /* Sürat takibi ayrı tetikleyicide: ayrı çalışma, kendi veritabanı sorgu sınırı (ana senkronla paylaşınca sınır doluyordu) */ if (event && event.cron === '*/1 * * * *') { ctx.waitUntil(srTrackCron(env)); return; } ctx.waitUntil(cronRun(env)); ctx.waitUntil(kpAdsSync(env, false).catch(() => {})); ctx.waitUntil(kpStockSync(env).catch(() => {})); ctx.waitUntil(kpSrBack(env).catch(() => {})); ctx.waitUntil(desiRefillCron(env)); ctx.waitUntil(settleCron(env)); /* yedek: ayrı tetikleyici çalışmıyorsa takip burada da yapılır */ ctx.waitUntil((async () => { try { if (Date.now() - (Number(await getSetting(env, 'run_sr_at')) || 0) > 150000) await srTrackCron(env); } catch (e) {} })()); }
+  async scheduled(event, env, ctx) { /* Sürat takibi ayrı tetikleyicide: ayrı çalışma, kendi veritabanı sorgu sınırı (ana senkronla paylaşınca sınır doluyordu) */ if (event && event.cron === '*/1 * * * *') { ctx.waitUntil(srTrackCron(env)); return; } ctx.waitUntil(cronRun(env)); ctx.waitUntil(kpAdsSync(env, false).catch(() => {})); ctx.waitUntil(kpStockSync(env).catch(() => {})); ctx.waitUntil(bsStockSync(env).catch(() => {})); ctx.waitUntil(kpSrBack(env).catch(() => {})); ctx.waitUntil(desiRefillCron(env)); ctx.waitUntil(settleCron(env)); /* yedek: ayrı tetikleyici çalışmıyorsa takip burada da yapılır */ ctx.waitUntil((async () => { try { if (Date.now() - (Number(await getSetting(env, 'run_sr_at')) || 0) > 150000) await srTrackCron(env); } catch (e) {} })()); }
 };
 
 const ICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024"><defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#1d2235"/><stop offset=".55" stop-color="#0f121c"/><stop offset="1" stop-color="#06070b"/></linearGradient><radialGradient id="g1" cx="860" cy="140" r="640" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#6366f1" stop-opacity=".62"/><stop offset="1" stop-color="#6366f1" stop-opacity="0"/></radialGradient><radialGradient id="g2" cx="120" cy="980" r="560" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#22d3ee" stop-opacity=".22"/><stop offset="1" stop-color="#22d3ee" stop-opacity="0"/></radialGradient><linearGradient id="ac" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#a5b4fc"/><stop offset=".5" stop-color="#818cf8"/><stop offset="1" stop-color="#22d3ee"/></linearGradient><clipPath id="r"><rect width="1024" height="1024" rx="230"/></clipPath></defs><g clip-path="url(#r)"><rect width="1024" height="1024" fill="url(#bg)"/><rect width="1024" height="1024" fill="url(#g1)"/><rect width="1024" height="1024" fill="url(#g2)"/><g fill="#fff"><rect x="262" y="236" width="156" height="548" rx="40"/><rect x="262" y="628" width="392" height="156" rx="40"/></g><circle cx="742" cy="706" r="78" fill="url(#ac)"/></g></svg>`;
