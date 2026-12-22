@@ -331,11 +331,11 @@ async function init0(env) {
   READY = true;
 }
 /* ---------- Kristal Bardak paneli (kristalbardak.xyz): ana ekran sayfası için özet ----------
-   Panelin salt okunur dışa aktarmasından gelir (müşteri bilgisi yok); rakamlar panelin hesabıdır, Backstage yeniden hesaplamaz. 10 dakikada bir yenilenir. */
+   Panelin salt okunur dışa aktarmasından gelir (müşteri bilgisi yok); rakamlar panelin hesabıdır, Backstage yeniden hesaplamaz. Ana ekran açıkken dakikada bir yenilenir. */
 async function kbPanel(env, force) {
   const S0 = await getSettings(env, ['kb_export_key', 'kbp_cache']); let C = null; try { C = JSON.parse(S0.kbp_cache || 'null'); } catch (e) {}
   if (!S0.kb_export_key) return { ok: false, err: 'Kristal Panel bağlantı anahtarı girilmedi.' };
-  if (C && !force && Date.now() - C.at < 600000) return { ok: true, ...C };
+  if (C && !force && Date.now() - C.at < 50000) return { ok: true, ...C };
   const D = 86400000, tr = (ms) => new Date(ms + 3 * 3600000).toISOString().slice(0, 10), today = tr(Date.now()), ym = today.slice(0, 7);
   const pmStart = new Date(Date.UTC(+ym.slice(0, 4), +ym.slice(5, 7) - 2, 1)).toISOString().slice(0, 10), d59 = tr(Date.now() - 59 * D), from = pmStart < d59 ? pmStart : d59;
   try {

@@ -2325,12 +2325,13 @@ function repChart(rows, gran){
 /* ============ Ana ekran ============ */
 // Ana ekran sayfaları (sırayla kaydırılır); yeni mağaza eklemek için buraya satır eklenir
 const HK_PAGES = [['trendyol', 'Trendyol', 'hk-ty'], ['shopify', 'Shopify', 'hk-sh'], ['kristal', 'Kristal Bardak', 'hk-kb'], ['all', 'Toplam', 'hk-all']];
-// Kristal Bardak paneli özeti (10 dakikada bir)
-function kbpLoad(force){ const K = S.kbp; if (ROLE() === 'depo' || (K && K.loading) || (!force && K && Date.now() - (K.at || 0) < 600000)) return;
+// Kristal Bardak paneli özeti (ana ekran açıkken dakikada bir; Kristal sayfasına geçince hemen)
+function kbpLoad(force){ const K = S.kbp; if (ROLE() === 'depo' || (K && K.loading) || (!force && K && Date.now() - (K.at || 0) < 60000)) return;
   S.kbp = {...(K || {}), loading: true}; api('/api/kbpanel', force ? {force: true} : {}).then(r => { S.kbp = {...r, at: Date.now()}; if (S.tab === 'home') render(); }).catch(e => { S.kbp = {ok: false, err: errText(e), at: Date.now()}; }); }
 function homePg(v){ if (v !== undefined) { S.homePg = v; try { localStorage.setItem('lb_homepg', v); } catch (e) {} return v; }
   if (!S.homePg) { let x = ''; try { x = localStorage.getItem('lb_homepg') || ''; } catch (e) {} S.homePg = HK_PAGES.some(p => p[0] === x) ? x : HK_PAGES[0][0]; } return S.homePg; }
-function homePgStep(d){ const i = HK_PAGES.findIndex(p => p[0] === homePg()), n = HK_PAGES[i + d]; if (!n) return false; homePg(n[0]); render(); return true; }
+function homePgStep(d){ const i = HK_PAGES.findIndex(p => p[0] === homePg()), n = HK_PAGES[i + d]; if (!n) return false; homePg(n[0]); if (n[0] === 'kristal' || n[0] === 'all') kbpLoad(true); render(); return true; }
+setInterval(() => { if (S.tab === 'home' && document.visibilityState === 'visible' && S.authed) kbpLoad(false); }, 60000);
 (() => { let x0 = null, y0 = 0; document.addEventListener('touchstart', e => { const t = e.target; if (S.tab !== 'home' || S.sheet || !e.touches[0] || !(t.closest && t.closest('.hk-swipe, .hk-tabs'))) { x0 = null; return; } x0 = e.touches[0].clientX; y0 = e.touches[0].clientY; }, {passive: true});
   document.addEventListener('touchend', e => { if (x0 === null || S.tab !== 'home') return; const t = e.changedTouches[0], dx = t.clientX - x0, dy = t.clientY - y0; x0 = null; if (Math.abs(dx) < 50 || Math.abs(dy) > Math.abs(dx) * 0.7) return; homePgStep(dx < 0 ? 1 : -1); }, {passive: true});
   document.addEventListener('keydown', e => { if (S.tab !== 'home' || S.sheet || !['ArrowLeft', 'ArrowRight'].includes(e.key)) return; const t = e.target; if (t && t.closest && t.closest('input,select,textarea,[contenteditable]')) return; if (homePgStep(e.key === 'ArrowRight' ? 1 : -1)) e.preventDefault(); }); })();
@@ -5605,7 +5606,7 @@ document.addEventListener('click', async e => {
     case 'ret-reject': await returnDecision(id, false); break;
     case 'ret-shape': openSheet('ret-shape'); break;
     case 'hk-eye': hkHidden(!hkHidden()); render(); break;
-    case 'hk-pg': homePg(id); render(); break;
+    case 'hk-pg': homePg(id); if (id === 'kristal' || id === 'all') kbpLoad(true); render(); break;
     case 'kbp-open': window.open('https://kristalbardak.xyz', '_blank', 'noopener'); break;
     case 'labels': openSheet('labels', {sel: new Set()}); break;
     case 'pt-link': await ptLink(id, 'match', b.dataset.no); break;
