@@ -2579,7 +2579,7 @@ function hrExp(key, act, id){ return ''; /* kâr dökümü artık ayrı ekranda 
   const more = `<div style="flex-basis:100%;text-align:right;margin-top:8px"><button class="btn sm" data-act="${act}" data-id="${esc(id)}">Detay ›</button></div>`;
   if (o && o.pf) return tabletProf(o.pf) + more; if (!T.data || T.loading) return `<div class="muted small" style="flex-basis:100%;margin-top:8px">Kâr hesaplanıyor…</div>`;
   return `<div class="muted small" style="flex-basis:100%;margin-top:8px">Bu siparişin kâr dökümü burada yok.</div>` + more; }
-function sheetOProf(sh){ const T = S.tbl || {}, o = (T.data || []).find(x => x.ch + ':' + x.no === sh.key);
+function sheetOProf(){ const sh = S.sheet || {}, T = S.tbl || {}, o = (T.data || []).find(x => x.ch + ':' + x.no === sh.key);
   const CHN = {trendyol: 'Trendyol', shopify: 'Shopify', kristal: 'Kristal Bardak', bes: '5 Site'}, ch = sh.key.split(':')[0], no = sh.key.split(':').slice(1).join(':');
   const more = sh.fa ? `<button class="btn" data-act="oprof-go" data-id="${esc(sh.fa + '|' + (sh.fid || ''))}" style="width:100%">${sh.fa === 'order' ? 'Sipariş detayı ›' : 'Bütün siparişler ve kâr ekranı ›'}</button>` : '';
   if (!o) { if (!T.data || T.loading) return {title: `#${no}`, body: loading()}; return {title: `#${no}`, body: `<p class="muted">Bu siparişin kâr dökümü burada yok (son siparişlerde değil).</p>${more}`}; }
