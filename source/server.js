@@ -4191,6 +4191,16 @@ async function api(req, env, path, ctx) {
     const IMG = await bsImgs(env).catch(() => new Map()), og = await bsSiteImg(o.site);
     return json({ found: true, ch: 'bes', bs: o.id, orderNo: 'BS' + o.id, name: o.name, il: [o.ilce, BS_IL[o.il - 1] || ''].filter(Boolean).join(' / '), total: o.total, cod: 1, done: !!done, doneMsg: done ? 'Bu iade zaten teslim alınmış. Tekrar stok eklenmez.' : '',
       ret: o.k && o.k.durum ? { durum: o.k.durum + (o.k.yer ? ' · ' + o.k.yer : '') } : null, lines: (o.items || []).map(i => ({ name: i.n, sku: i.sku, qtyAll: i.q, pkey: (M[i.sku] && M[i.sku].k) || '', image: IMG.get(i.sku) || og || '' })) }); }
+  if (path === '/api/bs/cancel') { // Beş Site siparişini iptal et (WordPress'te "İptal"; stoktan düştüyse geri eklenir)
+    const id = Number(body.id) || 0; if (!(id > 0)) return bad('Sipariş bulunamadı.');
+    const w = await wcApi(env, '/orders/' + id); if (!w.ok || !w.data) return bad('Beş Site siparişi okunamadı.', 502);
+    const o = w.data, kod = ((o.meta_data || []).find(x => x.key === '_bs_kargo_kod') || {}).value;
+    if (!['processing', 'on-hold', 'pending'].includes(o.status)) return bad('Bu sipariş "Yeni" durumunda değil, iptal edilemez.');
+    if (kod) return bad('Bu siparişin Sürat kaydı var (' + kod + '). Önce Sürat kaydını iptal et, sonra siparişi iptal et.');
+    const up = await wcApi(env, '/orders/' + id, { method: 'PUT', body: { status: 'cancelled' } }); if (!up.ok) return bad('WordPress siparişi iptal edilemedi: ' + ((up.data && up.data.message) || up.status), 502);
+    try { await wcApi(env, '/orders/' + id + '/notes', { method: 'POST', body: { note: 'Sipariş iptal edildi (Lilya Backstage' + (env.USER ? ' · ' + env.USER : '') + ').' } }); } catch (e) {}
+    BS_CACHE.at = 0; TABLET_CACHE.at = 0; try { await bsStockSync(env, true); } catch (e) {}
+    return json({ ok: true }); }
   if (path === '/api/bs/ret') { // iade depoya ulaştı: WordPress'te "İade edildi", stok (eşlenmişse) geri gelir
     const id = Number(body.id) || 0; if (!(id > 0)) return bad('Sipariş bulunamadı.');
     await env.DB.prepare('CREATE TABLE IF NOT EXISTS bs_ret(id INTEGER PRIMARY KEY, at TEXT)').run();
