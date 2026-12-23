@@ -4159,7 +4159,7 @@ async function api(req, env, path, ctx) {
     const lb = (await env.DB.prepare('SELECT id FROM bs_ship').all()).results.map(r => r.id); let rt = []; try { rt = (await env.DB.prepare('SELECT id FROM bs_ret').all()).results.map(r => r.id); } catch (e) {}
     return json({ ok: true, at: BS_CACHE.at, orders: BS_CACHE.list, labels: lb, rets: rt, map: await bsMap(env) }); }
   if (path === '/api/tablet/recent') { // tablet ekranı: bütün kanalların son siparişleri, kârı ve gelir/gider dökümüyle (60 sn bellekte)
-    if (TABLET_CACHE.data && Date.now() - TABLET_CACHE.at < 60000) return json({ ok: true, at: TABLET_CACHE.at, orders: TABLET_CACHE.data });
+    if (TABLET_CACHE.data && Date.now() - TABLET_CACHE.at < 30000) return json({ ok: true, at: TABLET_CACHE.at, orders: TABLET_CACHE.data });
     const N = 40, out = [];
     const L = (await env.DB.prepare(`SELECT o.id, o.channel, o.order_no, o.date, o.status, o.lines, json_extract(c.data,'$.name') cname FROM orders o LEFT JOIN order_cust c ON c.order_no=o.order_no AND o.channel='trendyol' WHERE o.channel IN ('trendyol','shopify') ORDER BY o.date DESC LIMIT ?1`).bind(N).all()).results || [];
     let PX = new Map(); try { const ds = L.map(r => Date.parse(r.date)).filter(Number.isFinite); if (ds.length) { const pr = await computeProfit(env, iso(Math.min(...ds) - 1000), iso(Math.max(...ds) + 1000), '*'); PX = new Map((pr.orders || []).map(x => [x.id, x])); } } catch (e) {}
