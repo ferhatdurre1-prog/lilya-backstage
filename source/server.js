@@ -4196,6 +4196,14 @@ async function api(req, env, path, ctx) {
     const IMG = await bsImgs(env).catch(() => new Map()), og = await bsSiteImg(o.site);
     return json({ found: true, ch: 'bes', bs: o.id, orderNo: 'BS' + o.id, name: o.name, il: [o.ilce, BS_IL[o.il - 1] || ''].filter(Boolean).join(' / '), total: o.total, cod: 1, done: !!done, doneMsg: done ? 'Bu iade zaten teslim alınmış. Tekrar stok eklenmez.' : '',
       ret: o.k && o.k.durum ? { durum: o.k.durum + (o.k.yer ? ' · ' + o.k.yer : '') } : null, lines: (o.items || []).map(i => ({ name: i.n, sku: i.sku, qtyAll: i.q, pkey: (M[i.sku] && M[i.sku].k) || '', image: IMG.get(i.sku) || og || '' })) }); }
+  if (path === '/api/kp/cancel') { // Kristal Bardak siparişini iptal et (kargoya verilmemiş olmalı; stoktan düştüyse geri gelir)
+    if (!env.KDB) return bad('Kristal Bardak verisi bağlı değil.'); const id = Number(body.id) || 0; if (!(id > 0)) return bad('Sipariş bulunamadı.');
+    const o = await env.KDB.prepare('SELECT id, status, bk_id, tracking_no FROM orders WHERE id=?1').bind(id).first(); if (!o) return bad('Sipariş bulunamadı.');
+    if (!['yeni', 'hazirlaniyor'].includes(o.status)) return bad('Bu sipariş kargoya verilmiş ya da kapanmış, iptal edilemez.');
+    if (o.bk_id || o.tracking_no || await env.DB.prepare('SELECT 1 FROM sr_ship WHERE gid=?1').bind(kpGid(id)).first()) return bad('Bu siparişin Sürat kaydı var. Önce Sürat kaydını iptal et, sonra siparişi iptal et.');
+    const ts = new Date(Date.now() + 3 * 3600000).toISOString().slice(0, 19).replace('T', ' ');
+    await env.KDB.batch([env.KDB.prepare("UPDATE orders SET status='iptal', status_date=?2 WHERE id=?1").bind(id, ts.slice(0, 10)), env.KDB.prepare('INSERT INTO order_log(order_id, ts, from_status, to_status) VALUES(?1,?2,?3,?4)').bind(id, ts, o.status, 'iptal')]);
+    TABLET_CACHE.at = 0; try { await kpStockSync(env); } catch (e) {} return json({ ok: true }); }
   if (path === '/api/bs/cancel') { // Beş Site siparişini iptal et (WordPress'te "İptal"; stoktan düştüyse geri eklenir)
     const id = Number(body.id) || 0; if (!(id > 0)) return bad('Sipariş bulunamadı.');
     const w = await wcApi(env, '/orders/' + id); if (!w.ok || !w.data) return bad('Beş Site siparişi okunamadı.', 502);
