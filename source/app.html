@@ -2577,11 +2577,14 @@ const TBL_SND = {
 };
 function tblBeep(ch){ const A = S.tblAudio; if (!A) return; try { const t0 = A.currentTime + .02;
   for (const [f, at, d, w] of (TBL_SND[ch] || TBL_SND.trendyol)) { const o = A.createOscillator(), g = A.createGain(); o.type = w || 'triangle'; o.frequency.value = f; g.gain.setValueAtTime(0.0001, t0 + at); g.gain.exponentialRampToValueAtTime(w === 'square' ? .12 : .35, t0 + at + .02); g.gain.exponentialRampToValueAtTime(0.0001, t0 + at + d); o.connect(g).connect(A.destination); o.start(t0 + at); o.stop(t0 + at + d + .05); } } catch (e) {} }
+const TBL_SAY = {trendyol: 'Trendyol yeni sipariş', shopify: 'Shopify yeni sipariş', kristal: 'Kristal Bardak yeni sipariş', bes: 'Beş Site yeni sipariş'};
+function tblSay(t){ try { const ss = window.speechSynthesis; if (!ss) return; const u = new SpeechSynthesisUtterance(t), v = (ss.getVoices() || []).find(x => /^tr/i.test(x.lang)); u.lang = 'tr-TR'; if (v) u.voice = v; u.rate = .95; u.volume = 1; ss.speak(u); } catch (e) {} }
+function tblAlert(ch){ tblBeep(ch); setTimeout(() => tblSay(TBL_SAY[ch] || 'Yeni sipariş'), 700); }
 async function tblWake(){ try { if ('wakeLock' in navigator && document.visibilityState === 'visible' && !(S.tblWake && !S.tblWake.released)) S.tblWake = await navigator.wakeLock.request('screen'); } catch (e) {} }
 document.addEventListener('visibilitychange', () => { if (S.tblAudio && document.visibilityState === 'visible') { tblWake(); try { S.tblAudio.resume(); } catch (e) {} } });
 function tblNotify(L){ const seen = S.tblSeen; const keys = L.map(o => o.ch + ':' + o.no); if (!seen) { S.tblSeen = new Set(keys); return; }
   const nw = L.filter(o => !seen.has(o.ch + ':' + o.no) && Date.now() - o.t < 3 * 3600000 && o.st !== 'cancelled' && o.st !== 'iptal'); keys.forEach(k => seen.add(k)); if (!nw.length) return;
-  nw.sort((a, b) => a.t - b.t).forEach((o, i) => setTimeout(() => tblBeep(o.ch), i * 1600));
+  nw.sort((a, b) => a.t - b.t).forEach((o, i) => setTimeout(() => tblAlert(o.ch), i * 3500));
   S.tblNew = {at: Date.now(), list: nw, keys: new Set(nw.map(o => o.ch + ':' + o.no))}; setTimeout(() => { if (S.tblNew && Date.now() - S.tblNew.at >= 30000) { S.tblNew = null; render(); } }, 30500); }
 function viewTablet(){ const T = S.tbl = S.tbl || {}; tabletLoad(false); const L = T.data;
   const CHB = {trendyol: ['Trendyol', 'var(--ty)', 'var(--ty-soft)'], shopify: ['Shopify', 'var(--sh)', 'var(--sh-soft)'], kristal: ['Kristal Bardak', 'var(--kb)', 'var(--kb-soft)'], bes: ['5 Site', 'var(--tm)', 'var(--tm-soft)']};
@@ -5921,8 +5924,8 @@ document.addEventListener('click', async e => {
       K.busy = o.id; render();
       try { await api('/api/kpaddr/save', {id: o.id, name: `${f.firstName} ${f.lastName}`.trim(), phone: f.phone, city: il != null ? TR_IL[il] : f.province, district: d || f.city, address: f.address1}); delete K.edit[id]; K.at = 0; toast(`#${o.id} adresi kaydedildi.`); kpaLoad(true); } catch (err) { toast(errText(err), true); }
       K.busy = null; render(); break; }
-    case 'tbl-sound': { try { S.tblAudio = S.tblAudio || new (window.AudioContext || window.webkitAudioContext)(); await S.tblAudio.resume(); } catch (e) {} tblWake(); tblBeep('trendyol'); render(); break; }
-    case 'tbl-test': tblBeep(id); break;
+    case 'tbl-sound': { try { S.tblAudio = S.tblAudio || new (window.AudioContext || window.webkitAudioContext)(); await S.tblAudio.resume(); } catch (e) {} tblWake(); tblBeep('trendyol'); tblSay('Bildirimler açık'); render(); break; }
+    case 'tbl-test': tblAlert(id); break;
     case 'tbl-open': S.tblOpen = S.tblOpen === id ? null : id; render(); break;
     case 'oprof-go': { const [fa, fid] = String(id).split('|'); S.sheet = null; renderSheet(false); if (fa === 'order') openSheet('order', {id: fid}); else if (fa === 'kbp-open') { S.kbpr = {...(S.kbpr || {}), per: 'today'}; setTab('kbprofit'); } else { S.bspr = {...(S.bspr || {}), per: 'today'}; setTab('bsprofit'); } break; }
     case 'hr-open': { const [key, fa, fid] = String(id).split('|'); tabletLoad(false); openSheet('oprof', {key, fa, fid}); break; }
