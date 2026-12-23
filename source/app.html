@@ -572,7 +572,7 @@ const TABS = [['home','Ana ekran'],['stock','Stoklar'],['buy','Sipariş ver'],['
 /* Kullanıcı rolleri: yönetici her şey; depo = kâr ile ilgili ekranlar ve alış fiyatları hariç her şey; izle = her şeyi görür, değiştiremez */
 const ROLE = () => (S.me && S.me.role) || 'admin', isAdmin = () => ROLE() === 'admin', DEPO_NO = ['home','kbprofit','bsprofit','profit','reports','value','pay','cari'];
 const tabOk = (id) => ROLE() !== 'depo' || !DEPO_NO.includes(id); /* depo: kâr ile ilgili ekranlar kapalı */
-const ROLE_NAMES = {admin: 'Yönetici', depo: 'Depo', izle: 'Sadece görüntüleme'};
+const ROLE_NAMES = {admin: 'Yönetici', depo: 'Depo', izle: 'Sadece görüntüleme', tablet: 'Tablet (sadece son siparişler)'};
 const NAV_MAIN = ['stock','value','orders','kpnew','pay','profit']; // alt çubukta görünenler; diğerleri sol menüde
 const TAB_SHORT = {kpnew:'Yeni', questions:'Soru', addr:'Adres', buy:'Sipariş ver', reports:'Rapor', home:'Ana ekran', stock:'Stok', orders:'Sipariş', returns:'İade', value:'Değer', profit:'Kâr', moves:'Hareket', pay:'Ödemeler'};
 
