@@ -703,7 +703,7 @@ async function loadMarket(){
 // Uyarı bandı (borsa yerine): yalnız sayısı olan uyarılar; dokununca ilgili ekran
 let alertKey = '';
 function renderAlerts(){
-  const el = $('#ticker'); if (!el) return; if (!S.authed) { el.hidden = true; return; }
+  const el = $('#ticker'); if (!el) return; if (!S.authed || ROLE() === 'tablet') { el.hidden = true; return; }
   const ty = S.sync.trendyol || {}, nw = ty.newOrders || {}, q = ty.qnaWaiting || 0, r = retActionCount(), pend = (nw.n || 0) + (nw.sh || 0), old = nw.old || 0, sr = nw.srWait || 0;
   const zero = S.products ? productsArr().filter(p => p.qty <= 0 && !p.mto).length : 0;
   const A = [];
@@ -942,6 +942,7 @@ function render(){
   $('#tabs').hidden = !logged; $('#bnav').hidden = !logged; $('#q-lbl').hidden = !logged; $('#q-kyt').hidden = !logged; $('#hdr-actions').hidden = !logged || !isAdmin(); $('#burger').hidden = !logged;
   if (S.authed === false) { $('#view').innerHTML = viewLogin(); setTimeout(() => { const i = $('#lg-pass'); if (i) i.focus(); }, 30); return; }
   if (S.authed === null) { $('#view').innerHTML = loading(); return; }
+  if (logged && ROLE() === 'tablet') { document.body.dataset.tab = 'tablet'; ['#tabs', '#bnav', '#q-lbl', '#q-kyt', '#hdr-actions', '#burger', '#ticker'].forEach(x => { const e = $(x); if (e) e.hidden = true; }); $('#view').innerHTML = viewTablet(); return; } /* tablet: yalnız son siparişler */
   if (logged && !tabOk(S.tab)) S.tab = 'stock'; /* depo: izinli olmayan ekran açılmaz */
   const pending = retActionCount();
   const PS0 = S.pay && S.pay.data && S.pay.data.sum; if (logged && S.authed && ROLE() !== 'depo') payMaybeLoad();
@@ -2561,6 +2562,18 @@ function kbpRecent(K){ const L = (K && K.recent) || [], N = matchMedia('(min-wid
 function kbpStockCard(K){ const st = K && K.stock && K.stock.free, low = K && K.low != null ? K.low : 20;
   const box = (m, t) => { const n = st ? st[m] : null; return `<div class="kpi" style="flex:1;text-align:center"><div class="k">${t}</div><div style="font-size:26px;font-weight:800;color:${n == null ? 'var(--ink-3)' : n <= 0 ? 'var(--bad)' : n <= low ? 'var(--orange)' : 'var(--good)'}">${n == null ? '—' : fmtN(n)}</div><div class="small muted">adet${n != null && n <= low ? ' · azaldı' : ''}</div></div>`; };
   return `<div class="card h-rec"><div class="spread"><h3 style="margin:0">Kristal Bardak stok</h3></div><div class="row" style="gap:10px">${box('elmas', 'Elmas')}${box('kristal', 'Kristal')}</div><p class="small muted" style="margin:0">Lilya ile ortak stok: Trendyol, Shopify ve Kristal Bardak satışları aynı stoktan düşer.</p></div>`; }
+/* ============ Tablet: yalnız son siparişler (bütün kanallar; tutar / kâr yok) ============ */
+function tabletLoad(force){ const T = S.tbl = S.tbl || {}; if (T.loading || (!force && T.data && Date.now() - T.at < 30000)) return; T.loading = true;
+  api('/api/tablet/recent', {}).then(r => { T.data = r.orders || []; T.at = Date.now(); T.err = ''; }).catch(e => { T.err = errText(e); }).finally(() => { T.loading = false; if (ROLE() === 'tablet') render(); }); }
+setInterval(() => { if (S.authed && ROLE() === 'tablet' && document.visibilityState === 'visible') tabletLoad(false); }, 15000);
+function viewTablet(){ const T = S.tbl = S.tbl || {}; tabletLoad(false); const L = T.data;
+  const CHB = {trendyol: ['Trendyol', 'var(--ty)', 'var(--ty-soft)'], shopify: ['Shopify', 'var(--sh)', 'var(--sh-soft)'], kristal: ['Kristal Bardak', 'var(--kb)', 'var(--kb-soft)'], bes: ['5 Site', 'var(--tm)', 'var(--tm-soft)']};
+  const td = todayTR(), day = (t) => new Date(t + 3 * 3600000).toISOString().slice(0, 10), hm = (t) => new Date(t + 3 * 3600000).toISOString().slice(11, 16);
+  let h = `<div class="spread" style="margin:4px 0 14px;align-items:center"><h2 class="sec" style="margin:0;font-size:28px">Son siparişler</h2><div class="row" style="gap:10px;align-items:center"><span class="muted">${L ? fmtN(L.filter(o => day(o.t) === td).length) + ' bugün' : ''}</span><button class="btn sm ghost" data-act="logout">Çıkış</button></div></div>`;
+  if (T.err && !L) return h + `<div class="banner bad"><div>${esc(T.err)}</div></div>`; if (!L) return h + loading();
+  if (!L.length) return h + `<div class="panel empty"><h4>Sipariş yok</h4></div>`;
+  return h + `<div class="list tbl-list">${L.map(o => { const c = CHB[o.ch] || [o.ch, 'var(--ink-2)', 'var(--surface)'], fresh = Date.now() - o.t < 15 * 60000, cxl = o.st === 'cancelled' || o.st === 'iptal';
+    return `<div class="item" style="cursor:default;${fresh ? 'border-color:var(--good);box-shadow:0 0 0 2px var(--good-soft)' : ''}${cxl ? ';opacity:.5' : ''}">${orderThumb((o.items || []).map(i => i.k).filter(Boolean), (o.items || []).map(i => i.n))}<div class="main"><div class="ttl" style="font-size:19px"><span class="mono">#${esc(o.no)}</span> <span style="font-weight:500">${esc(o.name)}</span></div><div class="meta" style="font-size:15px"><span class="pill" style="background:${c[2]};color:${c[1]}">${c[0]}</span>${o.site ? `<span style="color:var(--tm)">${esc(o.site)}</span>` : ''}<span>${day(o.t) === td ? 'bugün' : esc(cDay(day(o.t)))} ${hm(o.t)}</span>${cxl ? '<span class="pill p-mute">İptal</span>' : ''}</div><div style="font-size:16px;margin-top:4px">${(o.items || []).map(i => `<b>${fmtN(i.q || 1)}×</b> ${esc(i.n)}`).join(' · ')}</div></div></div>`; }).join('')}</div>`; }
 function viewHome(){
   homeMaybeLoad();
   const H = S.home && S.home.data;

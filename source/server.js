@@ -3203,7 +3203,7 @@ async function hmac(secret, msg) {
 const SESSION_MS = 120 * 86400000;
 /* Kullanıcılar ve roller (24.11.2026): her kişinin kendi adı/şifresi; oturum kullanıcıya bağlı.
    Çerez: lb = uid.ver.exp.imza — kullanıcı kapatılınca, rolü ya da şifresi değişince (ver artar) açık oturumları düşer. */
-const ROLES = { admin: 'Yönetici', depo: 'Depo', izle: 'Sadece görüntüleme' };
+const ROLES = { admin: 'Yönetici', depo: 'Depo', izle: 'Sadece görüntüleme', tablet: 'Tablet (sadece son siparişler)' };
 async function authed(req, env) {
   const c = req.headers.get('cookie') || ''; const m = c.match(/(?:^|;\s*)lb=([^;]+)/); if (!m) return false;
   const parts = decodeURIComponent(m[1]).split('.'); if (parts.length !== 4) return false; // eski (tek şifreli) oturum: yeniden giriş
@@ -3247,6 +3247,7 @@ function roleOk(role, path) {
   if (role === 'admin') return true;
   if (path === '/api/ticker') return false; // dönen yazı ayarı: sadece yönetici
   if (path.startsWith('/api/users')) return false;
+  if (role === 'tablet') return path === '/api/state' || path === '/api/tablet/recent' || path === '/api/img' || path === '/api/surat/autotrack'; // tablet: yalnız son siparişler ekranı
   if (P_COMMON.has(path)) return true;
   if (role === 'depo') return !P_DEPO_NO.has(path) && !P_DEPO_CONN.has(path) && !/^\/api\/(expenses|recurring|pay|cari|paytr|tycari|srcari)\//.test(path) && !/\/(connect2?|disconnect)$/.test(path); // depo: kâr ve para (Ödemelerim, Cariler) hariç her şey // depo: kâr ile ilgili olanlar hariç her şey
   if (role === 'izle') return P_READ.has(path);
@@ -4157,6 +4158,15 @@ async function api(req, env, path, ctx) {
     const now = Date.now(); if (!BS_CACHE.list || body.force || now - BS_CACHE.at > 45000) { const e = await SELF_BS_LIST(env); if (e) return bad(e, 502); }
     const lb = (await env.DB.prepare('SELECT id FROM bs_ship').all()).results.map(r => r.id); let rt = []; try { rt = (await env.DB.prepare('SELECT id FROM bs_ret').all()).results.map(r => r.id); } catch (e) {}
     return json({ ok: true, at: BS_CACHE.at, orders: BS_CACHE.list, labels: lb, rets: rt, map: await bsMap(env) }); }
+  if (path === '/api/tablet/recent') { // tablet ekranı: bütün kanalların son siparişleri (tutar / kâr yok)
+    const N = 40, out = [];
+    const L = (await env.DB.prepare(`SELECT o.id, o.channel, o.order_no, o.date, o.status, o.lines, json_extract(c.data,'$.name') cname FROM orders o LEFT JOIN order_cust c ON c.order_no=o.order_no AND o.channel='trendyol' WHERE o.channel IN ('trendyol','shopify') ORDER BY o.date DESC LIMIT ?1`).bind(N).all()).results || [];
+    for (const r of L) { let ln = []; try { ln = JSON.parse(r.lines || '[]'); } catch (e) {} out.push({ ch: r.channel, no: String(r.order_no || '').replace(/^#/, ''), name: r.cname || '', t: Date.parse(r.date) || 0, st: r.status, items: ln.filter(l => l.status !== 'cancelled').map(l => ({ n: l.name, q: l.qty, k: l.pkey })) }); }
+    if (env.KDB) { const K = (await env.KDB.prepare('SELECT id, created_at, customer_name, qty_elmas, qty_kristal, status FROM orders ORDER BY id DESC LIMIT ?1').bind(N).all().catch(() => ({ results: [] }))).results || [];
+      for (const o of K) out.push({ ch: 'kristal', no: String(o.id), name: o.customer_name || '', t: Date.parse(String(o.created_at || '').replace(' ', 'T') + '+03:00') || 0, st: o.status, items: [...(o.qty_kristal ? [{ n: 'Kristal bardak', q: o.qty_kristal, k: 'p-L~130~LYAHOME1731' }] : []), ...(o.qty_elmas ? [{ n: 'Elmas bardak', q: o.qty_elmas, k: 'p-KB-ELMAS' }] : [])] }); }
+    try { if (!BS_CACHE.list || Date.now() - BS_CACHE.at > 45000) await SELF_BS_LIST(env); const M = await bsMap(env);
+      for (const o of (BS_CACHE.list || []).slice(0, N)) out.push({ ch: 'bes', no: String(o.id), name: o.name || '', site: BS_SITE_AD[o.site] || o.site, t: Date.parse(String(o.at || '') + '+03:00') || 0, st: o.status, items: (o.items || []).map(i => ({ n: i.n, q: i.q, k: (M[i.sku] && M[i.sku].k) || '' })) }); } catch (e) {}
+    out.sort((a, b) => b.t - a.t); return json({ ok: true, at: Date.now(), orders: out.slice(0, 60) }); }
   if (path === '/api/bspanel') return json(await bsPanel(env));
   if (path === '/api/bsp/profit') { const f = String(body.from || ''), t = String(body.to || ''); if (!/^\d{4}-\d{2}-\d{2}$/.test(f) || !/^\d{4}-\d{2}-\d{2}$/.test(t) || f > t) return bad('Tarih aralığı geçersiz.');
     try { return json({ ok: true, ...(await bsProfit(env, f, t, true)) }); } catch (e) { return bad(String(e.message || e)); } }
@@ -6563,7 +6573,7 @@ export default {
         if (SELF_ORIGIN !== url.origin) { SELF_ORIGIN = url.origin; ctx.waitUntil(getSetting(env, 'self_origin').then(v => v !== url.origin ? setSetting(env, 'self_origin', url.origin) : null).catch(() => {})); }
         const uc = { n: 0 }; const envU = { ...env, DB: countingDB(env.DB, uc), USER: A.user, ROLE: role };
         let res = await api(req, envU, path, ctx);
-        if (role === 'depo' && (path === '/api/state' || path.startsWith('/api/products')) && (res.headers.get('content-type') || '').includes('application/json')) { try { const d = stripCost(await res.clone().json()); res = new Response(JSON.stringify(d), { status: res.status, headers: res.headers }); } catch (e) {} } // depo: alış fiyatları gizli
+        if ((role === 'depo' || role === 'tablet') && (path === '/api/state' || path.startsWith('/api/products')) && (res.headers.get('content-type') || '').includes('application/json')) { try { const d = stripCost(await res.clone().json()); res = new Response(JSON.stringify(d), { status: res.status, headers: res.headers }); } catch (e) {} } // depo: alış fiyatları gizli
         USE.req++; USE.wr += uc.w || 0; USE.rd += uc.r || 0;
         if (Date.now() - USE.at > 60000) ctx.waitUntil(flushUsage(env).catch(() => {}));
         // Kullandıkça oturum uzar
