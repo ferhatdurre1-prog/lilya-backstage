@@ -4156,8 +4156,13 @@ async function api(req, env, path, ctx) {
     return json({ ok: true, orders: results || [] }); }
   if (path === '/api/bs/list') { // Beş Site siparişleri (WooCommerce; Sürat bilgisi eklentinin kendi takibinden)
     const now = Date.now(); if (!BS_CACHE.list || body.force || now - BS_CACHE.at > 45000) { const e = await SELF_BS_LIST(env); if (e) return bad(e, 502); }
+    await env.DB.prepare('CREATE TABLE IF NOT EXISTS bs_printed(id INTEGER PRIMARY KEY, at TEXT)').run(); const pr = (await env.DB.prepare('SELECT id FROM bs_printed').all()).results.map(r => r.id);
     const lb = (await env.DB.prepare('SELECT id FROM bs_ship').all()).results.map(r => r.id); let rt = []; try { rt = (await env.DB.prepare('SELECT id FROM bs_ret').all()).results.map(r => r.id); } catch (e) {}
-    return json({ ok: true, at: BS_CACHE.at, orders: BS_CACHE.list, labels: lb, rets: rt, map: await bsMap(env) }); }
+    return json({ ok: true, at: BS_CACHE.at, orders: BS_CACHE.list, labels: lb, rets: rt, printed: pr, map: await bsMap(env) }); }
+  if (path === '/api/bs/printed') { // etiketi yazdırılan Beş Site siparişleri → "Yazdırıldı" aşaması
+    const ids = (Array.isArray(body.ids) ? body.ids : []).map(Number).filter(x => x > 0).slice(0, 200); if (!ids.length) return json({ ok: true });
+    await env.DB.prepare('CREATE TABLE IF NOT EXISTS bs_printed(id INTEGER PRIMARY KEY, at TEXT)').run(); const at = iso();
+    await env.DB.batch(ids.map(id => env.DB.prepare('INSERT OR IGNORE INTO bs_printed(id, at) VALUES(?1,?2)').bind(id, at))); return json({ ok: true }); }
   if (path === '/api/tablet/recent') { // tablet ekranı: bütün kanalların son siparişleri, kârı ve gelir/gider dökümüyle (60 sn bellekte)
     if (TABLET_CACHE.data && Date.now() - TABLET_CACHE.at < 30000) return json({ ok: true, at: TABLET_CACHE.at, orders: TABLET_CACHE.data });
     const N = 40, out = [];
@@ -4216,7 +4221,15 @@ async function api(req, env, path, ctx) {
     const ids = (Array.isArray(body.ids) ? body.ids : []).map(Number).filter(x => x > 0).slice(0, 200); if (!ids.length) return json({ ok: true, ships: [] });
     const rows = await selectIn(env, 'SELECT * FROM bs_ship', 'id', ids), IMG = await bsImgs(env).catch(() => new Map()), OG = {}; for (const r of rows) if (r.site && !(r.site in OG)) OG[r.site] = await bsSiteImg(r.site);
     const li = (t, site) => JSON.parse(t || '[]').map(l => ({ ...l, image: l.image || IMG.get(l.sku) || OG[site] || '' }));
-    return json({ ok: true, ships: rows.map(r => ({ ref: r.ref, gid: 'bs:' + r.id, order_no: r.ref, adet: r.adet, desi: r.desi, at: r.at, tracking: r.tracking || null, mode: 'bs', printed_at: r.at, addr: JSON.parse(r.addr || '{}'), lines: li(r.lines, r.site) })) }); }
+    const ships = rows.map(r => ({ ref: r.ref, gid: 'bs:' + r.id, order_no: r.ref, adet: r.adet, desi: r.desi, at: r.at, tracking: r.tracking || null, mode: 'bs', printed_at: r.at, addr: JSON.parse(r.addr || '{}'), lines: li(r.lines, r.site) }));
+    const have = new Set(rows.map(r => r.id)); // Beş Site panelinden ("Sürat'e kaydet") açılan gönderiler: etiket WordPress siparişinden kurulur
+    for (const id of ids.filter(x => !have.has(x)).slice(0, 40)) { const w = await wcApi(env, '/orders/' + id); if (!w.ok || !w.data) continue; const o = w.data, M = (k) => { const m = (o.meta_data || []).find(x => x.key === k); return m ? m.value : ''; }, kod = M('_bs_kargo_kod'); if (!kod) continue;
+      const a = o.shipping && o.shipping.address_1 ? o.shipping : o.billing, site = M('_bs_site') || o.created_via || '', og = await bsSiteImg(site), tel = String(a.phone || (o.billing || {}).phone || '').replace(/\D/g, '').replace(/^90(?=\d{10}$)/, '').replace(/^0(?=\d{10}$)/, '');
+      const L = (o.line_items || []).map(l => ({ name: l.name, sku: l.sku || '', qty: Number(l.quantity) || 1, code: '', factor: 1, unit: Number(l.price) || 0, image: IMG.get(l.sku) || og || '' }));
+      const cod = r2(Number(M('_bs_kargo_tutar')) || Number(o.total) || 0), codTip = M('_bs_kargo_tur') === 'kapida' || o.payment_method === 'cod' ? (M('_bs_odeme') === 'kart' ? 2 : 1) : 0;
+      ships.push({ ref: kod, gid: 'bs:' + id, order_no: kod, adet: 1, desi: 0, at: o.date_created ? String(o.date_created) + '+03:00' : iso(), tracking: M('_bs_kargo_takip') || null, mode: 'bs', printed_at: iso(), lines: L,
+        addr: { name: [a.first_name, a.last_name].filter(Boolean).join(' '), adres: [a.address_1, a.address_2].filter(Boolean).join(' '), il: /^TR\d\d$/.test(a.state || '') ? BS_IL[Number(a.state.slice(2)) - 1] || '' : '', ilce: a.city || '', zip: '', tel, email: '', icerik: L.map(l => `${l.qty}x ${l.sku || l.name}`).join(', '), codTip, cod: codTip ? cod : 0, bs: BS_SITE_AD[site] || site } }); }
+    return json({ ok: true, ships }); }
   if (path === '/api/bs/ship') { // Beş Site siparişi Sürat'a (kapıda ödeme carisi), kod BS+sipariş no (WordPress eklentisiyle aynı); siparişe kargo kodu yazılır
     const id = Number(body.id) || 0; if (!(id > 0)) return bad('Sipariş bulunamadı.');
     if (await env.DB.prepare('SELECT 1 FROM bs_ship WHERE id=?1').bind(id).first()) return bad('Bu siparişin Sürat gönderisi zaten Backstage\'den açılmış.');
