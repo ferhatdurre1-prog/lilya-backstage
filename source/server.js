@@ -492,6 +492,7 @@ async function bsStockSync(env, force) {
   const done = new Map(((await env.DB.prepare('SELECT oid, sku, k, q FROM bs_stock').all()).results || []).map(r => [r.oid + '|' + r.sku, r])), ret = new Set(((await env.DB.prepare('SELECT id FROM bs_ret').all()).results || []).map(r => r.id)), st = [];
   for (const o of O) { const created = String(o.date_created || '').replace('T', ' ').slice(0, 19), gone = ['cancelled', 'failed', 'trash', 'checkout-draft', 'pending'].includes(o.status) || ret.has(o.id);
     const by = new Map(); for (const l of o.line_items || []) by.set(l.sku, (by.get(l.sku) || 0) + (Number(l.quantity) || 0));
+    for (const key of done.keys()) { const [oi, sk] = key.split('|'); if (Number(oi) === o.id && !by.has(sk)) by.set(sk, 0); } // düzenlemede çıkarılan ürün stoğa döner
     for (const [sku, qty] of by) { const m = M[sku], d = done.get(o.id + '|' + sku); if (!d && (!m || !m.k || created < m.from)) continue;
       const k = d ? d.k : m.k, want = gone ? 0 : qty, have = d ? d.q : 0, dl = want - have; if (!dl) continue;
       st.push(...changeQty(env, k, -dl, { type: dl > 0 ? 'out' : 'in', channel: 'bessite', note: `Beş Site #${o.id}${dl > 0 ? ' · sipariş geldi' : ret.has(o.id) ? ' · iade depoya ulaştı' : ' · iptal'}` }));
@@ -1551,6 +1552,47 @@ async function srSendRest(creds, g) {
   if ((t => /daha [öo]nce/.test(t) && /kaydedil|kay[ıi]tl/.test(t))(m.toLocaleLowerCase('tr'))) { const e = new Error('Sürat bu numarayı daha önce kaydetmiş: ' + m); e.dup = true; throw e; }
   throw new Error('Sürat kabul etmedi: ' + (m || 'boş cevap'));
 }
+/* Sipariş iptalinde Sürat kaydı: web servisle açılan gönderiler Sürat'ta silinir (GonderiSil), Backstage'deki kayıt kaldırılır */
+async function srDropGid(env, gid) {
+  if (await env.DB.prepare('SELECT 1 FROM sr_ship WHERE gid=?1 AND fulfilled_at IS NOT NULL').bind(gid).first()) return { fulfilled: true, sent: 0, cancelled: 0, warn: [] };
+  const all = (await env.DB.prepare('SELECT ref, acct, mode, exported_at FROM sr_ship WHERE gid=?1').bind(gid).all()).results || [], warn = [];
+  let sent = 0, cancelled = 0;
+  for (const x of all) { if (x.mode !== 'api') { if (x.exported_at) warn.push(`${x.ref}: Excel ile Sürat'a yüklenmiş, Sürat'ta silinemedi.`); continue; } sent++;
+    try { const r = await srCancelRest(await srCreds(env, x.acct || ''), x.ref); if (r.ok || r.notFound) cancelled++; else warn.push(`${x.ref}: ${r.msg}`); } catch (e) { warn.push(`${x.ref}: ${String(e.message || e).slice(0, 200)}`); } }
+  if (all.length) await env.DB.prepare('DELETE FROM sr_ship WHERE gid=?1').bind(gid).run();
+  return { fulfilled: false, sent, cancelled, warn }; }
+const SH_OPEN_FS = ['UNFULFILLED', 'OPEN', 'ON_HOLD', 'SCHEDULED']; // kargolanmamış Shopify siparişi
+const BS_SKU_SITE = { 'BS-ERISTE': 'eristemakinasi.com', 'BS-DILIMLEYICI': 'patatesezici.com', 'BS-CIRPICI': 'basmalicirpici.com', 'BS-TAVA': 'tavatutucu.com', 'BS-RENDE': 'kollurende.com' };
+/* Kristal Bardak elle sipariş / düzenleme: Kristal Panel'deki "Yeni sipariş" kuralları */
+function kpParse(sx, body) {
+  const t = (v, n) => String(v == null ? '' : v).replace(/\s+/g, ' ').trim().slice(0, n), I = (v) => { const x = parseInt(v, 10); return Number.isFinite(x) ? x : 0; };
+  let ph = String(body.phone || '').replace(/\D/g, ''); if (ph.length === 12 && ph.startsWith('90')) ph = '0' + ph.slice(2); if (ph.length === 10 && ph.startsWith('5')) ph = '0' + ph;
+  const o = { channel: body.channel === 'site' ? 'site' : 'whatsapp', name: t(body.name, 120), phone: ph.slice(0, 15), city: t(body.city, 40), district: t(body.district, 60), address: t(body.address, 500), note: t(body.note, 500),
+    p1: I(body.p1), p2: I(body.p2), p6: I(body.p6), e: I(body.e), k: I(body.k) };
+  if (!o.name) return { err: 'Müşteri adı gerekli.' }; if (o.phone.length < 10) return { err: 'Telefon numarası geçersiz.' };
+  if (!o.city || !o.district || o.address.length < 5) return { err: 'İl, ilçe ve adres dolu olmalı.' };
+  for (const k of ['p1', 'p2', 'p6', 'e', 'k']) if (o[k] < 0 || o[k] > 600) return { err: 'Adetler geçersiz.' };
+  const g = o.p1 + 2 * o.p2 + 6 * o.p6; if (g < 1) return { err: 'En az bir paket seç.' };
+  if (o.e + o.k !== g) return { err: `Elmas + Kristal (${o.e + o.k}) toplam bardak sayısına (${g}) eşit olmalı.` };
+  const kk = o.p1 * sx.price_1 + o.p2 * sx.price_2 + o.p6 * sx.price_6, ee = o.p1 * sx.price_e1 + o.p2 * sx.price_e2 + o.p6 * sx.price_e6;
+  const auto = !o.e ? kpR2(kk) : !o.k ? kpR2(ee) : Math.round(kk * o.k / (o.e + o.k) + ee * o.e / (o.e + o.k)); // karışık: bardak oranına göre
+  const free = !!body.free, why = ['kirik', 'eksik'].includes(body.free_why) ? body.free_why : 'kirik', fref = I(String(body.free_ref || '').replace(/\D/g, '')) || null;
+  const amt = free ? 0 : String(body.amount ?? '').trim() === '' ? auto : kpR2(Number(String(body.amount).replace(',', '.')));
+  if (!Number.isFinite(amt) || amt < 0 || amt > 1e6) return { err: 'Tutar geçersiz.' };
+  return { o, amt, free, why, fref, pay: free ? 'nakit' : body.pay === 'kart' ? 'kart' : 'nakit' }; }
+/* Beş Site yeni sipariş / düzenleme formu */
+function bsParse(body) {
+  const t = (v, n) => String(v == null ? '' : v).replace(/\s+/g, ' ').trim().slice(0, n || 200);
+  let ph = String(body.phone || '').replace(/\D/g, ''); if (ph.length === 12 && ph.startsWith('90')) ph = ph.slice(2); if (ph.length === 11 && ph.startsWith('0')) ph = ph.slice(1);
+  const nm = t(body.name, 120).split(' '), last = nm.length > 1 ? nm.pop() : '', first = nm.join(' ');
+  const P = { first, last, phone: '0' + ph, il: parseInt(body.il, 10) || 0, ilce: t(body.ilce, 60), mah: t(body.mah, 80), addr: t(body.addr, 400), note: t(body.note, 500), odeme: body.odeme === 'kart' ? 'kart' : 'nakit',
+    amount: r2(Number(String(body.amount ?? '').replace(',', '.'))),
+    items: (Array.isArray(body.items) ? body.items : []).map(x => ({ pid: parseInt(x.pid, 10) || 0, lid: parseInt(x.lid, 10) || 0, qty: parseInt(x.qty, 10) || 0 })).filter(x => x.pid > 0 && x.qty > 0).slice(0, 10) };
+  if (!first || !last) return { err: 'Ad ve soyad gerekli.' }; if (!/^5\d{9}$/.test(ph)) return { err: 'Telefon 05xx xxx xx xx biçiminde olmalı.' };
+  if (!(P.il >= 1 && P.il <= 81) || !P.ilce) return { err: 'İl ve ilçe seç.' }; if (P.addr.length < 5) return { err: 'Adresi yaz (sokak, bina no).' };
+  if (!P.items.length) return { err: 'En az bir ürün seç.' }; if (P.items.some(x => x.qty > 50)) return { err: 'Adet geçersiz.' };
+  if (!Number.isFinite(P.amount) || P.amount <= 0 || P.amount > 1e6) return { err: 'Tutar geçersiz.' };
+  return P; }
 /* İptal (GonderiSil): evrakı basılmamış gönderiyi Sürat'ta pasif eder */
 async function srCancelRest(creds, ref) {
   const tries = [[creds.cari, creds.pass]]; if (creds.user && creds.user !== creds.cari) tries.push([creds.user, creds.pass]); if (creds.web && creds.web !== creds.pass) tries.push([creds.cari, creds.web]);
@@ -3234,7 +3276,7 @@ const P_DEPO = new Set(['/api/sync', '/api/products/lookup', '/api/products/scan
   '/api/products', '/api/products/info', '/api/products/listings', '/api/products/pending',
   '/api/orders/page', '/api/orders/get', '/api/orders/customer', '/api/orders/search', '/api/orders/cancel', '/api/orders/manual',
   '/api/shopify/status', '/api/surat/status', '/api/surat/ship', '/api/surat/unship', '/api/surat/printed', '/api/surat/track', '/api/surat/trackall', '/api/surat/live', '/api/surat/export', '/api/surat/exported', '/api/surat/mark', '/api/surat/report',
-  '/api/shorder/create', '/api/shorder/products']);
+  '/api/shorder/create', '/api/shorder/products', '/api/shorder/cancel', '/api/shorder/get', '/api/shorder/edit']);
 const P_DEPO_CONN = new Set(['/api/settings', '/api/export', '/api/restore', '/api/ingest/orders', '/api/ingest/products', '/api/shopify/push', '/api/shopify/products', '/api/shopify/sync', '/api/shopify/pause',
   '/api/bk/status', '/api/bk/sample', '/api/bk/sync', '/api/surat/mode', '/api/surat/settings', '/api/surat/diag', '/api/surat/probe', '/api/surat/schema', '/api/surat/trackdiag', '/api/finance/sync', '/api/trendyol/products-now', '/api/desi/set', '/api/audit/start', '/api/audit/fix']); // Bağlantılar & yedek (depoya kapalı)
 const P_DEPO_NO = new Set(['/api/home', '/api/bs/raw', '/api/bs/map', '/api/bspanel', '/api/bsp/profit', '/api/kp/owner', '/api/kbpanel', '/api/kbp/profit', '/api/kbp/adsync', '/api/profit', '/api/reports', '/api/reports/products', '/api/reports/rebuild', '/api/orders/prof', '/api/orders/profdet', '/api/pricing', '/api/costs', '/api/costs/reset', '/api/ads', '/api/retcargo/analysis', '/api/undcargo/analysis', '/api/desi/status']);
@@ -4196,24 +4238,124 @@ async function api(req, env, path, ctx) {
     const IMG = await bsImgs(env).catch(() => new Map()), og = await bsSiteImg(o.site);
     return json({ found: true, ch: 'bes', bs: o.id, orderNo: 'BS' + o.id, name: o.name, il: [o.ilce, BS_IL[o.il - 1] || ''].filter(Boolean).join(' / '), total: o.total, cod: 1, done: !!done, doneMsg: done ? 'Bu iade zaten teslim alınmış. Tekrar stok eklenmez.' : '',
       ret: o.k && o.k.durum ? { durum: o.k.durum + (o.k.yer ? ' · ' + o.k.yer : '') } : null, lines: (o.items || []).map(i => ({ name: i.n, sku: i.sku, qtyAll: i.q, pkey: (M[i.sku] && M[i.sku].k) || '', image: IMG.get(i.sku) || og || '' })) }); }
-  if (path === '/api/kp/cancel') { // Kristal Bardak siparişini iptal et (kargoya verilmemiş olmalı; stoktan düştüyse geri gelir)
+  if (path === '/api/kp/cancel') { // Kristal Bardak siparişini iptal et: kargoya verilmemiş olmalı; Sürat kaydı varsa Sürat'ta da silinir; stoktan düştüyse geri gelir
     if (!env.KDB) return bad('Kristal Bardak verisi bağlı değil.'); const id = Number(body.id) || 0; if (!(id > 0)) return bad('Sipariş bulunamadı.');
-    const o = await env.KDB.prepare('SELECT id, status, bk_id, tracking_no FROM orders WHERE id=?1').bind(id).first(); if (!o) return bad('Sipariş bulunamadı.');
-    if (!['yeni', 'hazirlaniyor'].includes(o.status)) return bad('Bu sipariş kargoya verilmiş ya da kapanmış, iptal edilemez.');
-    if (o.bk_id || o.tracking_no || await env.DB.prepare('SELECT 1 FROM sr_ship WHERE gid=?1').bind(kpGid(id)).first()) return bad('Bu siparişin Sürat kaydı var. Önce Sürat kaydını iptal et, sonra siparişi iptal et.');
+    const o = await env.KDB.prepare('SELECT id, status, bk_id, bk_status, tracking_no FROM orders WHERE id=?1').bind(id).first(); if (!o) return bad('Sipariş bulunamadı.');
+    const kayit = o.status === 'kargoda' && o.bk_id && String(o.bk_status || '') === 'Gönderi kaydı açıldı'; // Sürat kaydı açık, kargo henüz almamış
+    if (!['yeni', 'hazirlaniyor'].includes(o.status) && !kayit) return bad('Bu sipariş kargoya verilmiş ya da kapanmış, iptal edilemez.');
+    const d = await srDropGid(env, kpGid(id)); if (d.fulfilled) return bad('Bu siparişin Sürat takip numarası geldi (kargoya verildi); iptal edilemez.');
+    const warn = [...d.warn]; if (o.bk_id && !d.sent) warn.push('Sürat kaydı (' + o.bk_id + ') Backstage\'den açılmamış, Sürat\'ta silinemedi.');
     const ts = new Date(Date.now() + 3 * 3600000).toISOString().slice(0, 19).replace('T', ' ');
     await env.KDB.batch([env.KDB.prepare("UPDATE orders SET status='iptal', status_date=?2 WHERE id=?1").bind(id, ts.slice(0, 10)), env.KDB.prepare('INSERT INTO order_log(order_id, ts, from_status, to_status) VALUES(?1,?2,?3,?4)').bind(id, ts, o.status, 'iptal')]);
-    TABLET_CACHE.at = 0; try { await kpStockSync(env); } catch (e) {} return json({ ok: true }); }
-  if (path === '/api/bs/cancel') { // Beş Site siparişini iptal et (WordPress'te "İptal"; stoktan düştüyse geri eklenir)
+    TABLET_CACHE.at = 0; try { await kpStockSync(env); } catch (e) {} return json({ ok: true, sr: d.cancelled, warn }); }
+  if (path === '/api/kp/get') { // düzenleme için Kristal Bardak siparişi
+    if (!env.KDB) return bad('Kristal Bardak verisi bağlı değil.'); const id = Number(body.id) || 0;
+    const o = await env.KDB.prepare('SELECT id, created_at, channel, customer_name, phone, city, district, address, note, pack_1, pack_2, pack_6, qty_elmas, qty_kristal, amount_tl, status, pay_type, free_reason, free_ref, bk_id FROM orders WHERE id=?1').bind(id).first(); if (!o) return bad('Sipariş bulunamadı.');
+    const sr = await env.DB.prepare('SELECT 1 FROM sr_ship WHERE gid=?1').bind(kpGid(id)).first(); return json({ ok: true, order: o, sr: !!(sr || o.bk_id) }); }
+  if (path === '/api/kp/edit') { // Kristal Bardak siparişini düzenle (Sürat kaydı yoksa); stok farkı kendiliğinden düzelir
+    if (!env.KDB) return bad('Kristal Bardak verisi bağlı değil.'); const id = Number(body.id) || 0;
+    const cur = await env.KDB.prepare('SELECT id, status, bk_id FROM orders WHERE id=?1').bind(id).first(); if (!cur) return bad('Sipariş bulunamadı.');
+    if (!['yeni', 'hazirlaniyor'].includes(cur.status)) return bad('Bu sipariş kargoya verilmiş ya da kapanmış, düzenlenemez.');
+    if (cur.bk_id || await env.DB.prepare('SELECT 1 FROM sr_ship WHERE gid=?1').bind(kpGid(id)).first()) return bad('Bu siparişin Sürat kaydı var. Düzenlemek için önce Sürat bekleyen\'e al.');
+    const P = kpParse(await kpSettings(env), body); if (P.err) return bad(P.err); const o = P.o;
+    await env.KDB.prepare(`UPDATE orders SET channel=?2, customer_name=?3, phone=?4, city=?5, district=?6, address=?7, pack_1=?8, pack_2=?9, pack_6=?10, qty_elmas=?11, qty_kristal=?12, amount_tl=?13, note=?14, pay_type=?15, free_reason=?16, free_ref=?17 WHERE id=?1`)
+      .bind(id, o.channel, o.name, o.phone, o.city, o.district, o.address, o.p1, o.p2, o.p6, o.e, o.k, P.amt, o.note, P.pay, P.free ? P.why : null, P.free ? P.fref : null).run();
+    TABLET_CACHE.at = 0; try { await kpStockSync(env); } catch (e) {} return json({ ok: true, id, amount: P.amt }); }
+  if (path === '/api/bs/cancel') { // Beş Site siparişini iptal et: WordPress'te "İptal"; Sürat kaydı varsa Sürat'ta silinir; stoktan düştüyse geri eklenir
     const id = Number(body.id) || 0; if (!(id > 0)) return bad('Sipariş bulunamadı.');
     const w = await wcApi(env, '/orders/' + id); if (!w.ok || !w.data) return bad('Beş Site siparişi okunamadı.', 502);
     const o = w.data, kod = ((o.meta_data || []).find(x => x.key === '_bs_kargo_kod') || {}).value;
-    if (!['processing', 'on-hold', 'pending'].includes(o.status)) return bad('Bu sipariş "Yeni" durumunda değil, iptal edilemez.');
-    if (kod) return bad('Bu siparişin Sürat kaydı var (' + kod + '). Önce Sürat kaydını iptal et, sonra siparişi iptal et.');
-    const up = await wcApi(env, '/orders/' + id, { method: 'PUT', body: { status: 'cancelled' } }); if (!up.ok) return bad('WordPress siparişi iptal edilemedi: ' + ((up.data && up.data.message) || up.status), 502);
-    try { await wcApi(env, '/orders/' + id + '/notes', { method: 'POST', body: { note: 'Sipariş iptal edildi (Lilya Backstage' + (env.USER ? ' · ' + env.USER : '') + ').' } }); } catch (e) {}
+    if (!['processing', 'on-hold', 'pending'].includes(o.status)) return bad('Bu sipariş kargoya verilmiş ya da kapanmış, iptal edilemez.');
+    let warn = '', srOk = false;
+    if (kod) { const cr = await srCreds(env, 'cod'); let r; try { r = cr.acct === 'cod' ? await srCancelRest(cr, kod) : { ok: false, msg: 'kapıda ödeme carisi bağlı değil' }; } catch (e) { r = { ok: false, msg: String(e.message || e).slice(0, 200) }; }
+      if (r.ok || r.notFound) srOk = true; else warn = 'Sürat kaydı (' + kod + ') silinemedi: ' + (r.msg || 'bilinmeyen hata') + '. Etiketi kullanma; gerekirse eKargo\'dan sil.'; }
+    const up = await wcApi(env, '/orders/' + id, { method: 'PUT', body: { status: 'cancelled' } }); if (!up.ok) return bad('WordPress siparişi iptal edilemedi: ' + ((up.data && up.data.message) || up.status) + (srOk ? ' (Sürat kaydı silindi.)' : ''), 502);
+    try { await wcApi(env, '/orders/' + id + '/notes', { method: 'POST', body: { note: 'Sipariş iptal edildi (Lilya Backstage' + (env.USER ? ' · ' + env.USER : '') + ')' + (kod ? (srOk ? '; Sürat kaydı ' + kod + ' silindi.' : '; Sürat kaydı ' + kod + ' silinemedi.') : '.') } }); } catch (e) {}
+    if (kod) { try { await env.DB.batch([env.DB.prepare('DELETE FROM bs_ship WHERE id=?1').bind(id), env.DB.prepare('CREATE TABLE IF NOT EXISTS bs_printed(id INTEGER PRIMARY KEY, at TEXT)'), env.DB.prepare('DELETE FROM bs_printed WHERE id=?1').bind(id)]); } catch (e) {} }
     BS_CACHE.at = 0; TABLET_CACHE.at = 0; try { await bsStockSync(env, true); } catch (e) {}
-    return json({ ok: true }); }
+    return json({ ok: true, sr: srOk, warn }); }
+  if (path === '/api/bs/products') { // yeni / düzenle formu için Beş Site ürünleri
+    const r = await wcApi(env, '/products?per_page=50&_fields=id,sku,name,price,status'); if (!r.ok) return bad('Beş Site ürünleri okunamadı.', 502);
+    return json({ ok: true, items: (r.data || []).filter(p => p.status !== 'trash').map(p => ({ id: p.id, sku: p.sku || '', name: p.name, price: Number(p.price) || 0, site: BS_SKU_SITE[p.sku] || '' })) }); }
+  if (path === '/api/bs/get') { // düzenleme için Beş Site siparişi
+    const id = Number(body.id) || 0; const w = await wcApi(env, '/orders/' + id); if (!w.ok || !w.data) return bad('Beş Site siparişi okunamadı.', 502);
+    const o = w.data, r = bsRow(o), a = o.shipping && o.shipping.address_1 ? o.shipping : o.billing;
+    return json({ ok: true, order: { ...r, first: a.first_name || '', last: a.last_name || '', addr1: a.address_1 || '', addr2: a.address_2 || '', lines: (o.line_items || []).map(l => ({ lid: l.id, pid: l.product_id, sku: l.sku || '', name: l.name, qty: Number(l.quantity) || 1, total: Number(l.total) || 0 })) } }); }
+  if (path === '/api/bs/new' || path === '/api/bs/edit') { // Beş Site siparişi oluştur / düzenle (WordPress'e yazılır; arkadaşın panelinde de görünür)
+    const P = bsParse(body); if (P.err) return bad(P.err);
+    const pr = await wcApi(env, '/products?per_page=50&_fields=id,sku,name,price'); if (!pr.ok) return bad('Beş Site ürünleri okunamadı.', 502);
+    const PM = new Map((pr.data || []).map(p => [Number(p.id), p])); for (const x of P.items) if (!PM.has(x.pid)) return bad('Ürün bulunamadı (' + x.pid + ').');
+    const base = P.items.map(x => (Number(PM.get(x.pid).price) || 0) * x.qty), bt = base.reduce((s, v) => s + v, 0); // tutar ürünlere fiyat oranıyla dağıtılır
+    let left = P.amount; const tot = P.items.map((x, i) => { if (i === P.items.length - 1) return r2(left); const v = r2(bt > 0 ? P.amount * base[i] / bt : P.amount / P.items.length); left -= v; return v; });
+    const mahN = P.mah.replace(/\s*(mah\.?|mahallesi)$/i, '').trim(), a1 = mahN && !P.addr.toLocaleLowerCase('tr').includes(mahN.toLocaleLowerCase('tr')) ? `${mahN} Mah. ${P.addr}` : P.addr;
+    const site = BS_SKU_SITE[PM.get(P.items[0].pid).sku] || '', ad = { first_name: P.first, last_name: P.last, phone: P.phone, address_1: a1, address_2: '', city: P.ilce, state: 'TR' + String(P.il).padStart(2, '0'), postcode: '', country: 'TR' };
+    const meta = [{ key: '_bs_odeme', value: P.odeme }, { key: '_bs_mahalle', value: P.mah }];
+    if (path === '/api/bs/new') {
+      const ord = { status: 'processing', payment_method: 'cod', payment_method_title: 'Kapıda Ödeme', set_paid: false, billing: { ...ad }, shipping: { ...ad }, customer_note: P.note, meta_data: [{ key: '_bs_site', value: site }, ...meta],
+        line_items: P.items.map((x, i) => ({ product_id: x.pid, quantity: x.qty, subtotal: String(tot[i]), total: String(tot[i]) })) };
+      const r = await wcApi(env, '/orders', { method: 'POST', body: ord }); if (!r.ok || !r.data || !r.data.id) return bad('WordPress siparişi oluşturamadı: ' + ((r.data && r.data.message) || r.status), 502);
+      try { await wcApi(env, '/orders/' + r.data.id + '/notes', { method: 'POST', body: { note: 'Sipariş Lilya Backstage\'den oluşturuldu' + (env.USER ? ' (' + env.USER + ')' : '') + '.' } }); } catch (e) {}
+      BS_CACHE.at = 0; TABLET_CACHE.at = 0; try { await bsStockSync(env, true); } catch (e) {}
+      const warn = Math.abs((Number(r.data.total) || 0) - P.amount) > 0.01 ? 'WordPress toplamı ' + r.data.total + ' TL çıktı, girilen ' + P.amount + ' TL. Siparişi kontrol et.' : '';
+      return json({ ok: true, id: r.data.id, total: Number(r.data.total) || 0, warn }); }
+    const id = Number(body.id) || 0; const w = await wcApi(env, '/orders/' + id); if (!w.ok || !w.data) return bad('Beş Site siparişi okunamadı.', 502);
+    const o = w.data; if (!['processing', 'on-hold'].includes(o.status)) return bad('Bu sipariş "Yeni" durumunda değil, düzenlenemez.');
+    if (((o.meta_data || []).find(x => x.key === '_bs_kargo_kod') || {}).value) return bad('Bu siparişin Sürat kaydı var, düzenlenemez. Gerekirse iptal edip yeniden oluştur.');
+    const old = o.line_items || [], keep = new Set(P.items.map(x => x.lid).filter(Boolean)), L = [];
+    for (const l of old) if (!keep.has(l.id)) L.push({ id: l.id, product_id: null, quantity: 0 }); // kaldırılan ürün
+    P.items.forEach((x, i) => { const ol = x.lid && old.find(l => l.id === x.lid); L.push(ol && Number(ol.product_id) === x.pid ? { id: x.lid, quantity: x.qty, subtotal: String(tot[i]), total: String(tot[i]) } : { product_id: x.pid, quantity: x.qty, subtotal: String(tot[i]), total: String(tot[i]) });
+      if (ol && Number(ol.product_id) !== x.pid) L.unshift({ id: ol.id, product_id: null, quantity: 0 }); });
+    const r = await wcApi(env, '/orders/' + id, { method: 'PUT', body: { billing: { ...(o.billing || {}), ...ad }, shipping: { ...ad }, customer_note: P.note, meta_data: meta, line_items: L } });
+    if (!r.ok || !r.data) return bad('WordPress siparişi güncellenemedi: ' + ((r.data && r.data.message) || r.status), 502);
+    try { await wcApi(env, '/orders/' + id + '/notes', { method: 'POST', body: { note: 'Sipariş Lilya Backstage\'de düzenlendi' + (env.USER ? ' (' + env.USER + ')' : '') + '.' } }); } catch (e) {}
+    BS_CACHE.at = 0; TABLET_CACHE.at = 0; try { await bsStockSync(env, true); } catch (e) {}
+    const warn = Math.abs((Number(r.data.total) || 0) - P.amount) > 0.01 ? 'WordPress toplamı ' + r.data.total + ' TL çıktı, girilen ' + P.amount + ' TL. Siparişi kontrol et.' : '';
+    return json({ ok: true, id, total: Number(r.data.total) || 0, warn }); }
+  if (path === '/api/shorder/cancel') { // Shopify siparişini iptal et (kargolanmamış; Sürat kaydı varsa Sürat'ta silinir; para iadesi YAPILMAZ, stok geri)
+    const c = await shCreds(env); if (!shConfigured(c)) return bad('Shopify bağlı değil.');
+    const gid = String(body.gid || ''); if (!/^gid:\/\/shopify\/Order\/\d+$/.test(gid)) return bad('Sipariş bulunamadı.');
+    let o; try { o = (await shGql(env, c, `query($id:ID!){order(id:$id){id name cancelledAt displayFulfillmentStatus}}`, { id: gid })).order; } catch (e) { return bad(String(e.message || e)); }
+    if (!o) return bad('Sipariş bulunamadı.'); if (o.cancelledAt) return bad('Bu sipariş zaten iptal edilmiş.');
+    if (!SH_OPEN_FS.includes(o.displayFulfillmentStatus)) return bad('Bu sipariş kargolanmış, iptal edilemez.');
+    const d = await srDropGid(env, gid); if (d.fulfilled) return bad("Bu sipariş Shopify'da kargolandı olarak işlendi; iptal edilemez.");
+    const M1 = `mutation($id:ID!,$m:OrderCancelRefundMethodInput){orderCancel(orderId:$id,reason:CUSTOMER,refundMethod:$m,restock:true,notifyCustomer:false,staffNote:"Lilya Backstage"){job{id} orderCancelUserErrors{field message}}}`;
+    const M2 = `mutation($id:ID!){orderCancel(orderId:$id,reason:CUSTOMER,refund:false,restock:true,notifyCustomer:false,staffNote:"Lilya Backstage"){job{id} orderCancelUserErrors{field message}}}`;
+    let r; try { r = await shGql(env, c, M1, { id: gid, m: { originalPaymentMethodsRefund: false } }); } catch (e) { if (!/refundMethod|OrderCancelRefundMethodInput/i.test(String(e.message))) return bad(shAddrErr(e) + (d.cancelled ? ' (Sürat kaydı silindi.)' : '')); try { r = await shGql(env, c, M2, { id: gid }); } catch (e2) { return bad(shAddrErr(e2)); } }
+    const ue = (r.orderCancel && r.orderCancel.orderCancelUserErrors) || []; if (ue.length) return bad('Shopify iptal etmedi: ' + ue.map(x => x.message).join(' · ') + (d.cancelled ? ' (Sürat kaydı silindi.)' : ''));
+    try { await syncShopifyOrders(env, { pages: 1 }); } catch (e) {} TABLET_CACHE.at = 0;
+    return json({ ok: true, name: o.name, sr: d.cancelled, warn: d.warn }); }
+  if (path === '/api/shorder/get') { // düzenleme için Shopify siparişi
+    const c = await shCreds(env); if (!shConfigured(c)) return bad('Shopify bağlı değil.');
+    const gid = String(body.gid || ''); if (!/^gid:\/\/shopify\/Order\/\d+$/.test(gid)) return bad('Sipariş bulunamadı.');
+    let o; try { o = (await shGql(env, c, `query($id:ID!){order(id:$id){id name note cancelledAt displayFulfillmentStatus lineItems(first:50){nodes{id name sku currentQuantity variant{id} originalUnitPriceSet{shopMoney{amount}}}}}}`, { id: gid })).order; } catch (e) { return bad(String(e.message || e)); }
+    if (!o) return bad('Sipariş bulunamadı.'); const sr = await env.DB.prepare('SELECT 1 FROM sr_ship WHERE gid=?1').bind(gid).first();
+    return json({ ok: true, order: { gid, name: o.name, note: o.note || '', open: !o.cancelledAt && SH_OPEN_FS.includes(o.displayFulfillmentStatus), sr: !!sr,
+      lines: (o.lineItems.nodes || []).filter(l => l.currentQuantity > 0).map(l => ({ id: l.id, name: l.name, sku: l.sku || '', qty: l.currentQuantity, ext: l.variant ? String(l.variant.id).split('/').pop() : '', price: Number(((l.originalUnitPriceSet || {}).shopMoney || {}).amount) || 0 })) } }); }
+  if (path === '/api/shorder/edit') { // Shopify siparişini düzenle: adet / ürün ekle-çıkar (Shopify sipariş düzenleme), not
+    const c = await shCreds(env); if (!shConfigured(c)) return bad('Shopify bağlı değil.');
+    const gid = String(body.gid || ''); if (!/^gid:\/\/shopify\/Order\/\d+$/.test(gid)) return bad('Sipariş bulunamadı.');
+    if (await env.DB.prepare('SELECT 1 FROM sr_ship WHERE gid=?1').bind(gid).first()) return bad('Bu siparişin Sürat kaydı var. Düzenlemek için önce Sürat bekleyen\'e al.');
+    let o; try { o = (await shGql(env, c, `query($id:ID!){order(id:$id){id name note cancelledAt displayFulfillmentStatus lineItems(first:50){nodes{id currentQuantity variant{id}}}}}`, { id: gid })).order; } catch (e) { return bad(String(e.message || e)); }
+    if (!o || o.cancelledAt || !SH_OPEN_FS.includes(o.displayFulfillmentStatus)) return bad('Bu sipariş kargolanmış ya da iptal edilmiş, düzenlenemez.');
+    const want = new Map((Array.isArray(body.lines) ? body.lines : []).map(x => [String(x.id), Math.max(0, Math.min(999, parseInt(x.qty, 10) || 0))]));
+    const add = (Array.isArray(body.add) ? body.add : []).filter(x => /^\d+$/.test(String(x.ext || '')) && Number(x.qty) > 0).slice(0, 20).map(x => ({ ext: String(x.ext), qty: Math.min(999, parseInt(x.qty, 10) || 1) }));
+    const cur = (o.lineItems.nodes || []).filter(l => l.currentQuantity > 0), ch = cur.filter(l => want.has(l.id) && want.get(l.id) !== l.currentQuantity);
+    if (!add.length && cur.every(l => (want.has(l.id) ? want.get(l.id) : l.currentQuantity) === 0)) return bad('En az bir ürün kalmalı. Siparişi kaldırmak için "İptal et"i kullan.');
+    const num = (s) => String(s || '').split('/').pop(), E = (r, k) => { const ue = (r[k] && r[k].userErrors) || []; if (ue.length) throw new Error('Shopify kabul etmedi: ' + ue.map(x => x.message).join(' · ')); return r[k]; };
+    try {
+      if (ch.length || add.length) {
+        const b = E(await shGql(env, c, `mutation($id:ID!){orderEditBegin(id:$id){calculatedOrder{id lineItems(first:50){nodes{id quantity variant{id}}}} userErrors{field message}}}`, { id: gid }), 'orderEditBegin');
+        const co = b.calculatedOrder, CL = co.lineItems.nodes || [];
+        for (const l of ch) { const cl = CL.find(n => num(n.id) === num(l.id)) || (CL.filter(n => n.variant && l.variant && n.variant.id === l.variant.id).length === 1 ? CL.find(n => n.variant && l.variant && n.variant.id === l.variant.id) : null);
+          if (!cl) throw new Error('Shopify düzenlemesinde ürün satırı bulunamadı.');
+          E(await shGql(env, c, `mutation($id:ID!,$li:ID!,$q:Int!){orderEditSetQuantity(id:$id,lineItemId:$li,quantity:$q,restock:true){calculatedOrder{id} userErrors{field message}}}`, { id: co.id, li: cl.id, q: want.get(l.id) }), 'orderEditSetQuantity'); }
+        for (const x of add) E(await shGql(env, c, `mutation($id:ID!,$v:ID!,$q:Int!){orderEditAddVariant(id:$id,variantId:$v,quantity:$q,allowDuplicates:true){calculatedOrder{id} userErrors{field message}}}`, { id: co.id, v: 'gid://shopify/ProductVariant/' + x.ext, q: x.qty }), 'orderEditAddVariant');
+        E(await shGql(env, c, `mutation($id:ID!){orderEditCommit(id:$id,notifyCustomer:false,staffNote:"Lilya Backstage"){order{id name} userErrors{field message}}}`, { id: co.id }), 'orderEditCommit'); }
+      const note = String(body.note == null ? (o.note || '') : body.note).trim().slice(0, 1000);
+      if (note !== String(o.note || '').trim()) E(await shGql(env, c, `mutation($input:OrderInput!){orderUpdate(input:$input){order{id} userErrors{field message}}}`, { input: { id: gid, note } }), 'orderUpdate');
+    } catch (e) { const m = String(e.message || e); return bad(/access|scope|denied/i.test(m) && !/kabul etmedi/.test(m) ? 'Shopify uygulamasında sipariş düzenleme izni yok: Dev Dashboard → Lilya Backstage → yeni sürüm → Access scopes\'a write_order_edits ekle → Release, sonra mağazada onayla.' : m); }
+    try { await syncShopifyOrders(env, { pages: 1 }); } catch (e) {} TABLET_CACHE.at = 0;
+    return json({ ok: true, name: o.name }); }
   if (path === '/api/bs/ret') { // iade depoya ulaştı: WordPress'te "İade edildi", stok (eşlenmişse) geri gelir
     const id = Number(body.id) || 0; if (!(id > 0)) return bad('Sipariş bulunamadı.');
     await env.DB.prepare('CREATE TABLE IF NOT EXISTS bs_ret(id INTEGER PRIMARY KEY, at TEXT)').run();
@@ -4272,20 +4414,7 @@ async function api(req, env, path, ctx) {
   if (path === '/api/kp/prices') { if (!env.KDB) return bad('Kristal Bardak veritabanı bağlı değil.'); const x = await kpSettings(env); return json({ ok: true, p: { k1: x.price_1, k2: x.price_2, k6: x.price_6, e1: x.price_e1, e2: x.price_e2, e6: x.price_e6 } }); }
   if (path === '/api/kp/new') { // Kristal Bardak elle sipariş (WhatsApp / site): Kristal Panel'deki "Yeni sipariş" ile aynı kurallar
     if (!env.KDB) return bad('Kristal Bardak veritabanı bağlı değil.');
-    const t = (v, n) => String(v == null ? '' : v).replace(/\s+/g, ' ').trim().slice(0, n), I = (v) => { const x = parseInt(v, 10); return Number.isFinite(x) ? x : 0; };
-    let ph = String(body.phone || '').replace(/\D/g, ''); if (ph.length === 12 && ph.startsWith('90')) ph = '0' + ph.slice(2); if (ph.length === 10 && ph.startsWith('5')) ph = '0' + ph;
-    const o = { channel: body.channel === 'site' ? 'site' : 'whatsapp', name: t(body.name, 120), phone: ph.slice(0, 15), city: t(body.city, 40), district: t(body.district, 60), address: t(body.address, 500), note: t(body.note, 500),
-      p1: I(body.p1), p2: I(body.p2), p6: I(body.p6), e: I(body.e), k: I(body.k) };
-    if (!o.name) return bad('Müşteri adı gerekli.'); if (o.phone.length < 10) return bad('Telefon numarası geçersiz.');
-    if (!o.city || !o.district || o.address.length < 5) return bad('İl, ilçe ve adres dolu olmalı.');
-    for (const k of ['p1', 'p2', 'p6', 'e', 'k']) if (o[k] < 0 || o[k] > 600) return bad('Adetler geçersiz.');
-    const g = o.p1 + 2 * o.p2 + 6 * o.p6; if (g < 1) return bad('En az bir paket seç.');
-    if (o.e + o.k !== g) return bad(`Elmas + Kristal (${o.e + o.k}) toplam bardak sayısına (${g}) eşit olmalı.`);
-    const sx = await kpSettings(env), kk = o.p1 * sx.price_1 + o.p2 * sx.price_2 + o.p6 * sx.price_6, ee = o.p1 * sx.price_e1 + o.p2 * sx.price_e2 + o.p6 * sx.price_e6;
-    const auto = !o.e ? kpR2(kk) : !o.k ? kpR2(ee) : Math.round(kk * o.k / (o.e + o.k) + ee * o.e / (o.e + o.k)); // karışık: bardak oranına göre
-    const free = !!body.free, why = ['kirik', 'eksik'].includes(body.free_why) ? body.free_why : 'kirik', fref = I(String(body.free_ref || '').replace(/\D/g, '')) || null;
-    let amt = free ? 0 : String(body.amount ?? '').trim() === '' ? auto : kpR2(Number(String(body.amount).replace(',', '.')));
-    if (!Number.isFinite(amt) || amt < 0 || amt > 1e6) return bad('Tutar geçersiz.');
+    const P = kpParse(await kpSettings(env), body); if (P.err) return bad(P.err); const { o, amt, free, why, fref } = P;
     const now = new Date(Date.now() + 3 * 3600000).toISOString().slice(0, 19).replace('T', ' '), dt = String(body.at || '');
     const created = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(dt) ? dt.slice(0, 16).replace('T', ' ') + ':00' : now;
     const row = await env.KDB.prepare(`INSERT INTO orders(created_at,order_date,channel,customer_name,phone,city,district,address,pack_1,pack_2,pack_6,qty_elmas,qty_kristal,amount_tl,note,status,status_date,ext_ref,pay_type,free_reason,free_ref)
