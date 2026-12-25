@@ -1469,7 +1469,7 @@ let noTimer = null;
 const ADDR_FIELDS = [['firstName','Ad'],['lastName','Soyad'],['phone','Telefon'],['province','İl'],['city','İlçe'],['address1','Adres'],['address2','Apartman / daire'],['zip','Posta kodu'],['company','Firma']];
 const addrSugHtml = sug => sug.length ? sug.map((x, i) => `<button type="button" class="afo" data-act="ad-pick" data-i="${i}">${esc(x.label)}${x.sub ? ` <span class="muted small">${esc(x.sub)}</span>` : ''}</button>`).join('') : '<div class="small muted" style="padding:6px 8px">Eşleşen yok; yazdığın haliyle kaydedebilirsin.</div>';
 // Açık alanın değerini taslağa yaz (il değişince ilçe o ilde yoksa ilçe alanı açılır)
-function addrFieldCommit(v){ const A = aS(), F = A.field; if (!F) return; const o = A.data.orders.find(x => x.gid === F.gid); if (!o) return;
+function addrFieldCommit(v){ const A = aS(), F = A.field; if (!F) return; const o = adFind(A, F.gid); if (!o) return;
   const E = A.edit[F.gid] || (A.edit[F.gid] = addrForm(o.addr || {}));
   if (v && typeof v === 'object') Object.assign(E, v); else E[F.k] = F.k === 'phone' ? (phoneFix(F.v) || F.v.trim()) : F.k === 'zip' ? F.v.replace(/\D/g, '').slice(0, 5) : F.v.replace(/\s+/g, ' ').trim();
   if (F.k === 'province') { const i = ilFind(E.province); if (i != null) E.province = TR_IL[i]; }
@@ -1483,7 +1483,8 @@ async function addrSave(gid, e, before){
   const A = aS(), ph = String(e.phone || '').trim();
   if (ph && !phoneFix(ph)) { toast('Telefon geçersiz. 05xx xxx xx xx biçiminde yaz.', true); return false; }
   const il = ilFind(e.province); const r = await api('/api/shaddr/save', {gid, addr: addrPayload(e), before, plate: il == null ? 0 : il + 1, provinceName: il == null ? '' : TR_IL[il]});
-  const o = A.data.orders.find(x => x.gid === gid); if (o && r.addr) o.addr = r.addr;
+  const o = adFind(A, gid); if (o && r.addr) o.addr = r.addr;
+  if (String(gid).startsWith('bs:')) { const B = S.bsa; if (B && B.list && r.row) { const i = B.list.findIndex(x => x.gid === gid); if (i >= 0) B.list[i] = bsMapRow(r.row); } if (B) B.fixed = new Set([...(B.fixed || []), gid]); toast("Adres WordPress'te (Beş Site paneli) güncellendi."); bsLoad(true); return true; }
   toast(r.noProv ? 'Adres kaydedildi; il kodu Shopify\'da değiştirilemedi, il alanını Shopify panelinden kontrol et.' : r.noZip ? 'Adres Shopify\'da güncellendi. Posta kodu yeni ille uyuşmadığı için boş bırakıldı.' : 'Adres Shopify\'da güncellendi.', !!r.noProv);
   return true;
 }
@@ -2412,7 +2413,7 @@ function kpSentHtml(st, keep, title){ const K = S.kps = S.kps || {}; const C = K
 const BS_PANEL = 'https://eristemakinasi.com/wp-admin/admin.php?page=bs-siparis';
 const BS_SITE = {'eristemakinasi.com': 'Erişte Makinası', 'patatesezici.com': 'Patates Dilimleyici', 'basmalicirpici.com': 'Basmalı Çırpıcı', 'tavatutucu.com': 'Tava Tutucu', 'kollurende.com': 'Kollu Rende'};
 function bsStage(o){ const k = o.k || {}, d = String(k.durum || '').toLocaleLowerCase('tr'); if (S.bsa && S.bsa.rets && S.bsa.rets.has(o.id)) return 'iin';
-  if (o.status === 'processing' || o.status === 'on-hold') return k.kod ? (S.bsa && S.bsa.printed && S.bsa.printed.has(o.id) ? 'printed' : 'done') : (o.uyari ? 'bad' : 'pending');
+  if (o.status === 'processing' || o.status === 'on-hold') return k.kod ? (S.bsa && S.bsa.printed && S.bsa.printed.has(o.id) ? 'printed' : 'done') : (bsBad(o) ? 'bad' : 'pending');
   if (o.status === 'kargoda') return k.iade || /iade/.test(d) ? 'iyol' : /teslim edildi/.test(d) ? 'delivered' : 'transit';
   if (o.status === 'completed') return 'delivered';
   if (o.status === 'teslimsiz') return 'iyol';
@@ -2425,7 +2426,48 @@ function bsMapHtml(B){ const Mp = S.bsm = S.bsm || {}; if (!Mp.loaded && !Mp.loa
     <datalist id="bs-pl">${productsArr().slice(0, 3000).map(p => `<option value="${esc(`${p.code || p.sku || ''} · ${p.name}`)}">`).join('')}</datalist>
     ${P.map((p, i) => `<div class="row" style="gap:6px;flex-wrap:wrap;align-items:center;margin-top:6px"><div style="min-width:200px;flex:1"><b>${esc(p.name)}</b><div class="small mono muted">${esc(p.sku)}${M[p.sku] && M[p.sku].from ? ' · ' + esc(M[p.sku].from.slice(0, 16)) + "'den beri" : ''}</div></div><input class="input" id="bsm-${i}" list="bs-pl" placeholder="Backstage ürünü ara (kod ya da ad)" value="${esc(M[p.sku] ? lbl(M[p.sku].k) : '')}" style="flex:2;min-width:220px"><button class="btn sm primary" data-act="bs-map" data-id="${i}">Kaydet</button>${M[p.sku] ? `<button class="btn sm ghost" data-act="bs-unmap" data-id="${i}">Kaldır</button>` : ''}</div>`).join('')}</details>`; }
 function bsLoad(force){ const B = S.bsa = S.bsa || {}; if ((B.loading && Date.now() - B.lt < 25000) || (!force && B.list && Date.now() - B.at < 60000)) return; B.loading = true; B.lt = Date.now();
-  api('/api/bs/list', force ? {force: 1} : {}).then(r => { B.list = r.orders || []; B.labels = new Set(r.labels || []); B.rets = new Set(r.rets || []); B.printed = new Set(r.printed || []); B.map = r.map || {}; B.at = Date.now(); B.err = ''; }).catch(e => { B.err = errText(e); }).finally(() => { B.loading = false; if (S.tab === 'addr') render(); }); }
+  api('/api/bs/list', force ? {force: 1} : {}).then(r => { B.list = (r.orders || []).map(bsMapRow); B.addrOk = new Set(r.addrOk || []); B.log = r.log || []; B.fixed = new Set(r.fixed || []); B.labels = new Set(r.labels || []); B.rets = new Set(r.rets || []); B.printed = new Set(r.printed || []); B.map = r.map || {}; B.at = Date.now(); B.err = ''; }).catch(e => { B.err = errText(e); }).finally(() => { B.loading = false; if (S.tab === 'addr') render(); }); }
+/* Beş Site adres düzeltme: Shopify / Kristal Bardak ile aynı kartlar (sorun etiketleri, il/ilçe önerisi, alan alan düzenle); kaydedince WordPress'e yazılır */
+const adFind = (A, gid) => String(gid || '').startsWith('bs:') ? ((S.bsa && S.bsa.list) || []).find(o => o.gid === gid) : ((A.data && A.data.orders) || []).find(x => x.gid === gid);
+const BS_AF = ADDR_FIELDS.filter(([k]) => k !== 'zip' && k !== 'company');
+function bsIssues(o, a){ const out = addrIssues(a || addrForm(o.addr || {}), o); if (o.uyari && !(S.bsa && S.bsa.fixed && S.bsa.fixed.has(o.gid))) out.push(['warn', 'Panel uyarısı: ' + o.uyari]); return out; }
+function bsBad(o){ const is = bsIssues(o); if (!is.length) return false; return !(S.bsa && S.bsa.addrOk && S.bsa.addrOk.has(o.gid) && !is.some(i => i[0] === 'bad')); }
+const bsBadList = () => ((S.bsa && S.bsa.list) || []).filter(o => bsStage(o) === 'bad');
+async function bsResLoad(A){ if (A.resBusy) return; A.res = A.res || {};
+  const need = bsBadList().filter(o => !A.res[o.gid]).map(o => ({o, s: addrSug(A, o)})).filter(x => x.s && (x.s.conflict || x.s.none)); if (!need.length) return;
+  A.resBusy = true; try { for (const {o, s} of need) { A.res[o.gid] = {busy: true}; if (S.tab === 'addr') render();
+      try { A.res[o.gid] = await addrResearch(A, o, s); } catch (e) { A.res[o.gid] = {fail: true}; }
+      if (S.tab === 'addr') render(); } } finally { A.resBusy = false; } }
+function bsCard(A, B, o, st){ const g = esc(o.gid), e = A.edit[o.gid], busy = A.busy[o.gid], orig = addrForm(o.addr || {}), cur = e || orig, F = A.field && A.field.gid === o.gid ? A.field : null, issues = bsIssues(o, cur);
+  let h = `<div class="card" style="gap:8px"><div class="spread" style="gap:8px;align-items:flex-start"><div style="min-width:0"><b class="mono"><a href="https://eristemakinasi.com/wp-admin/admin.php?page=wc-orders&action=edit&id=${o.id}" target="_blank" rel="noopener">#${o.id}</a></b> <span class="small" style="color:var(--tm)">${esc(BS_SITE[o.site] || o.site)}</span> <span class="muted small">${esc(cDay(String(o.at || '').slice(0, 10)))}</span>
+    <div class="small muted">${(o.items || []).map(i => esc(i.n) + (i.q > 1 ? ' ×' + fmtN(i.q) : '')).join(', ')}</div></div><div class="r small" style="white-space:nowrap"><b>${tlS(o.total)}</b><div class="muted">${o.odeme === 'kart' ? 'kapıda kart' : o.odeme === 'nakit' ? 'kapıda nakit' : esc(o.odeme || '')}</div></div></div>`;
+  if (issues.length) { const onlyWarn = !issues.some(i => i[0] === 'bad'), okd = B.addrOk && B.addrOk.has(o.gid);
+    h += `<div class="row" style="gap:5px;flex-wrap:wrap;align-items:center">${issues.map(([l, m]) => `<span class="pill ${l === 'bad' ? 'p-bad' : 'p-warn'}">${esc(m)}</span>`).join('')}${onlyWarn && !e ? (okd ? `<span class="small muted">Uyarı onaylandı · <span role="button" data-act="ad-addrok" data-id="${g}" data-on="0" style="text-decoration:underline;cursor:pointer">geri al</span></span>` : `<button class="btn sm primary" type="button" data-act="ad-addrok" data-id="${g}" data-on="1">✓ Adres doğru, bekleyene al</button>`) : ''}</div>`; }
+  else h += `<div class="row" style="gap:5px"><span class="pill p-good">Adres düzgün görünüyor</span></div>`;
+  if (st === 'bad') h += addrSugHtml2(A, o);
+  if (o.note) h += `<div class="banner" style="margin:0;background:var(--accent-soft)"><div><b>Müşteri notu:</b> ${esc(o.note)}</div></div>`;
+  h += `<div class="afl">${BS_AF.map(([k, label]) => {
+    const val = k === 'phone' ? phoneShow(phoneFix(cur.phone) || cur.phone) : cur[k], changed = e && String(e[k] || '') !== String(orig[k] || '');
+    if (F && F.k === k) { const sug = addrSuggest(k, F.v, cur);
+      return `<div class="afr open"><span class="afk">${label}</span><div class="afe"><div class="row" style="gap:6px"><${k === 'address1' ? 'textarea rows="2"' : 'input'} class="input" id="af-in" data-k="${k}" autocomplete="off" ${k === 'phone' ? 'inputmode="tel" placeholder="05xx xxx xx xx"' : sug ? `placeholder="${k === 'province' ? 'İl ara…' : 'İlçe ara…'}"` : ''} style="flex:1" ${k === 'address1' ? '' : `value="${esc(F.v)}"`}>${k === 'address1' ? esc(F.v) + '</textarea>' : ''}<button class="btn sm primary" data-act="ad-fok">Tamam</button><button class="btn sm ghost" data-act="ad-fcancel">İptal</button></div>
+        ${sug ? `<div id="af-sug" class="afs">${addrSugHtml(sug)}</div>` : ''}</div></div>`; }
+    return `<div class="afr${changed ? ' chg' : ''}"><span class="afk">${label}</span><span class="afv">${val ? esc(val) : '<span class="muted">—</span>'}${changed ? `<span class="small muted"> (önce: ${esc((k === 'phone' ? phoneShow(orig.phone) : orig[k]) || '—')})</span>` : ''}</span><button class="btn sm ghost" data-act="ad-fedit" data-id="${g}" data-k="${k}" ${busy ? 'disabled' : ''}>Düzenle</button></div>`; }).join('')}</div>`;
+  if (e) h += `<div class="afb"><button class="btn ghost" data-act="ad-cancel" data-id="${g}" ${busy ? 'disabled' : ''}>Değişiklikleri at</button><button class="btn primary" data-act="ad-save" data-id="${g}" ${busy ? 'disabled' : ''}>${busy ? 'Kaydediliyor…' : "WordPress'e kaydet"}</button></div>`;
+  h += `<div class="row" style="gap:6px;flex-wrap:wrap"><button class="btn sm ${st === 'bad' ? '' : 'primary'}" data-act="bs-ship" data-id="${o.id}" ${B.shipBusy || e ? 'disabled' : ''} title="${e ? 'Önce adresi kaydet' : ''}">${B.shipBusy === o.id ? 'Veriliyor…' : '🚚 Kargoya ver'}</button><button class="btn sm" data-act="ord-edit" data-id="bs:${o.id}">✏️ Siparişi düzenle</button><button class="btn sm ghost" data-act="bs-cancel" data-id="${o.id}" style="color:var(--bad)">İptal et</button></div>`;
+  return h + `</div>`; }
+function bsCardsHtml(A, B, L){ if (A.view === 'bad') bsResLoad(A);
+  const nBad = L.filter(o => bsIssues(o, A.edit[o.gid]).length).length;
+  let h = '';
+  if (A.view === 'bad') { const S2 = L.map(o => addrSug(A, o)).filter(s => s && s.city && !s.conflict); h += `<div class="row" style="gap:8px;flex-wrap:wrap;margin:0 0 10px"><button class="btn sm primary" data-act="ad-sugall" ${S2.length ? '' : 'disabled'} title="Adresten / araştırmadan bulunan il-ilçeyi uygular ve WordPress'e kaydeder">📍 Önerilen il/ilçeleri uygula ve kaydet (${fmtN(S2.length)})</button></div>`; }
+  h += `<div class="small muted" style="margin:0 0 10px">${fmtN(L.length)} sipariş · <b style="color:${nBad ? 'var(--bad)' : 'var(--good)'}">${nBad ? fmtN(nBad) + ' tanesinde kontrol edilecek bir şey var' : 'hepsi düzgün görünüyor'}</b>${B.at ? ' · ' + esc(new Date(B.at).toLocaleTimeString('tr-TR', {hour: '2-digit', minute: '2-digit'})) : ''}</div>`;
+  if (A.view === 'pending' && L.length) h += `<div class="row" style="gap:8px;flex-wrap:wrap;margin:0 0 10px;align-items:center"><button class="btn primary" data-act="bs-ship" data-id="bulk" ${B.shipBusy ? 'disabled' : ''}>${B.shipBusy === 'bulk' ? 'Kargoya veriliyor… ' + esc(B.shipProg || '') : `🚚 Hepsini kargoya ver (${fmtN(L.length)})`}</button><span class="small muted">Sürat kapıda ödeme carisi · kod BS + sipariş no · etiketler hemen açılır · Beş Site panelinde "Kargolanmayı bekliyor"a geçer</span></div>`;
+  if (!L.length) h += `<div class="panel empty"><h4>${A.view === 'bad' ? 'Sorunlu sipariş yok' : 'Sürat bekleyen sipariş yok'}</h4><p>${A.view === 'bad' ? 'Adresinde uyarı olan, kargoya verilmemiş siparişler burada görünür.' : 'Adresi sorunsuz, kargoya verilmemiş siparişler burada görünür.'}</p></div>`;
+  for (const o of L.slice().sort((x, y) => String(y.at).localeCompare(String(x.at)))) h += bsCard(A, B, o, A.view);
+  const log = B.log || [];
+  if (log.length) h += `<details class="card" style="gap:8px"><summary style="cursor:pointer;font-weight:700">Son düzeltmeler (${fmtN(log.length)})</summary>${log.map(l => { let b = null, a = null; try { b = JSON.parse(l.before); a = JSON.parse(l.after); } catch(e) {}
+    return `<div style="border-top:1px solid var(--line);padding-top:8px;display:grid;gap:3px"><div class="spread"><span><b>${esc(l.order_no)}</b> <span class="muted small">${esc(fmtDate(l.at))}</span></span>${b ? `<button class="btn sm ghost" data-act="ad-undo" data-id="${esc(String(l.id))}">Geri al</button>` : ''}</div><div class="small muted"><s>${addrLine(b)}</s></div><div class="small">${addrLine(a)}</div></div>`; }).join('')}</details>`;
+  return h; }
+const bsMapRow = o => ({...o, gid: 'bs:' + o.id, addrS: o.addr, addr: o.a || {}});
 function bsAddrHtml(A){ const B = S.bsa = S.bsa || {}; bsLoad(false);
   const CH = [['bad', 'Sorunlu'], ['pending', 'Sürat bekleyen'], ['done', 'Sürat kayıtlı'], ['printed', 'Yazdırıldı'], ['transit', 'Sürat yolda'], ['delivered', 'Sürat teslim edildi'], ['iyol', 'İade dönüş yolunda'], ['iin', 'İade depoya ulaştı'], ['iptal', 'İptal'], ['all', 'Tümü']];
   const cnt = {}; for (const o of B.list || []) { const t = bsStage(o); cnt[t] = (cnt[t] || 0) + 1; } cnt.all = (B.list || []).length;
@@ -2435,6 +2477,7 @@ function bsAddrHtml(A){ const B = S.bsa = S.bsa || {}; bsLoad(false);
   if (B.err && !B.list) return h + `<div class="banner bad"><div>${esc(B.err)}</div></div>`; if (!B.list) return h + loading();
   h += bsMapHtml(B);
   const q = trFold(A.q || ''), L = B.list.filter(o => A.view === 'all' || bsStage(o) === A.view).filter(o => !q || trFold(`${o.id} BS${o.id} ${o.name} ${o.phone} ${o.ilce} ${TR_IL[o.il - 1] || ''} ${(o.k || {}).takip || ''}`).includes(q));
+  if (A.view === 'bad' || A.view === 'pending') return h + bsCardsHtml(A, B, L);
   const ST = {processing: 'Yeni', 'on-hold': 'Beklemede', kargoda: 'Kargolandı', completed: 'Teslim edildi', teslimsiz: 'Teslim alınmadı', iade: 'İade edildi', refunded: 'İade edildi', cancelled: 'İptal'};
   const addrCol = A.view === 'bad' || A.view === 'pending';
   h += `<div class="small muted" style="margin:0 0 10px">${fmtN(L.length)} sipariş${B.at ? ' · ' + esc(new Date(B.at).toLocaleTimeString('tr-TR', {hour: '2-digit', minute: '2-digit'})) : ''}</div>`;
@@ -5572,7 +5615,7 @@ document.addEventListener('change', e => { const t = e.target, N = S.addr && S.a
   if (t.id === 'no-paid') N.paid = t.value === '1';
   if (t.id === 'no-rcpt') N.rcpt = t.checked; });
 document.addEventListener('input', e => { const t = e.target; if (!t || t.id !== 'af-in') return; const A = aS(), F = A.field; if (!F) return; F.v = t.value;
-  const o = A.data.orders.find(x => x.gid === F.gid), sug = addrSuggest(F.k, F.v, A.edit[F.gid] || addrForm((o && o.addr) || {})), box = $('#af-sug'); if (box && sug) box.innerHTML = addrSugHtml(sug); });
+  const o = adFind(A, F.gid), sug = addrSuggest(F.k, F.v, A.edit[F.gid] || addrForm((o && o.addr) || {})), box = $('#af-sug'); if (box && sug) box.innerHTML = addrSugHtml(sug); });
 document.addEventListener('input', e => { const t = e.target; if (!t || !t.dataset || t.dataset.kpn === undefined) return; const f = kpnS(), k = t.dataset.kpn;
   if (k === 'free') { f.free = t.checked; render(); return; } if (['p1', 'p2', 'p6', 'e', 'k'].includes(k)) { f[k] = Math.max(0, parseInt(t.value, 10) || 0); return; } f[k] = t.value;
   if (k === 'city') { const dl = document.getElementById('kpn-ilce'), i = ilFind(t.value); if (dl) dl.innerHTML = (i == null ? [] : ilceList(TR_IL[i])).map(x => `<option value="${esc(x)}">`).join(''); }
@@ -5583,7 +5626,7 @@ document.addEventListener('input', e => { const t = e.target; if (!t || !t.datas
   if (!document.querySelector(`[data-act="kpa-save"][data-id="${o.id}"]`)) { const p = t.selectionStart; render(); const n = document.querySelector(`input[data-kpa="${o.id}"][data-k="${k}"]`); if (n) { n.focus(); try { n.setSelectionRange(p, p); } catch (x) {} } } });
 document.addEventListener('keydown', e => { const t = e.target; if (!t || t.id !== 'af-in') return; const A = aS(), F = A.field; if (!F) return;
   if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); A.field = null; render(); return; }
-  if (e.key === 'Enter' && !(F.k === 'address1' && e.shiftKey)) { e.preventDefault(); const o = A.data.orders.find(x => x.gid === F.gid), sug = addrSuggest(F.k, F.v, A.edit[F.gid] || addrForm((o && o.addr) || {}));
+  if (e.key === 'Enter' && !(F.k === 'address1' && e.shiftKey)) { e.preventDefault(); const o = adFind(A, F.gid), sug = addrSuggest(F.k, F.v, A.edit[F.gid] || addrForm((o && o.addr) || {}));
     if (sug && sug.length && F.v.trim() && !sug.some(x => trFold(x.label) === trFold(F.v))) addrFieldCommit(sug[0].v); else if (sug && sug.length) addrFieldCommit((sug.find(x => trFold(x.label) === trFold(F.v)) || {}).v || undefined); else addrFieldCommit(); } }, true);
 document.addEventListener('input', e => { const t = e.target; if (t && t.id === 'sr-man') aS().srmVal = t.value; });
 document.addEventListener('change', e => { const t = e.target; if (!t || t.id !== 'ct-kind') return; const C = cS(), base = (C.det && C.det.terms) || {}; C.tk = {...base, ...(C.tk || {}), kind: t.value}; render(); });
@@ -6105,7 +6148,7 @@ document.addEventListener('click', async e => {
     case 'ad-only': aS().only = !aS().only; render(); break;
     case 'ad-view': aS().view = id; aS().sr = null; aS().sel = null; render(); window.scrollTo(0, 0); break;
     case 'ad-more': loadAddrMore(); break;
-    case 'ad-addrok': { const A = aS(), on = b.dataset.on === '1'; try { await api('/api/shaddr/addrok', {gid: id, on}); A.data.addrOk = (A.data.addrOk || []).filter(x => x !== id); if (on) A.data.addrOk.push(id); toast(on ? 'Sipariş Sürat bekleyen\'e geçti.' : 'Onay geri alındı.'); render(); } catch (err) { toast(errText(err), true); } break; }
+    case 'ad-addrok': { const A = aS(), on = b.dataset.on === '1'; try { await api('/api/shaddr/addrok', {gid: id, on}); if (id.startsWith('bs:')) { const B = S.bsa = S.bsa || {}; B.addrOk = B.addrOk || new Set(); if (on) B.addrOk.add(id); else B.addrOk.delete(id); toast(on ? 'Sipariş Sürat bekleyen\'e geçti.' : 'Onay geri alındı.'); render(); break; } A.data.addrOk = (A.data.addrOk || []).filter(x => x !== id); if (on) A.data.addrOk.push(id); toast(on ? 'Sipariş Sürat bekleyen\'e geçti.' : 'Onay geri alındı.'); render(); } catch (err) { toast(errText(err), true); } break; }
     case 'srret-close': aS().retRes = null; render(); break;
     case 'srret-sug': { const inp = $('#rl-' + id); if (inp) { inp.value = b.dataset.no; inp.focus(); } break; }
     case 'retscan-open': { let ac = null; try { ac = new (window.AudioContext || window.webkitAudioContext)(); ac.resume(); } catch (e) {} openSheet('retscan', {done: [], ac}); setTimeout(rsStart, 80); break; }
@@ -6147,9 +6190,9 @@ document.addEventListener('click', async e => {
         toast(r.shop === 'ok' ? `${o.name}: takip no kaydedildi, Shopify güncellendi.` : r.shop === 'none' ? `${o.name}: takip no kaydedildi (Shopify'da gönderim kaydı bulunamadı).` : `${o.name}: takip no kaydedildi; Shopify güncellenemedi: ${r.shop}`, r.shop !== 'ok'); }
       catch (e) { toast(errText(e), true); }
       delete A.busy[o.gid]; render(); break; }
-    case 'ad-edit': { const A = aS(), o = A.data && A.data.orders.find(x => x.gid === id); if (o) { A.edit[id] = addrForm(o.addr || {}); render(); } break; }
+    case 'ad-edit': { const A = aS(), o = adFind(A, id); if (o) { A.edit[id] = addrForm(o.addr || {}); render(); } break; }
     case 'ad-cancel': delete aS().edit[id]; aS().field = null; render(); break;
-    case 'ad-fedit': { const A = aS(), o = A.data && A.data.orders.find(x => x.gid === id); if (!o) break; const k = b.dataset.k, E = A.edit[id] || addrForm(o.addr || {});
+    case 'ad-fedit': { const A = aS(), o = adFind(A, id); if (!o) break; const k = b.dataset.k, E = A.edit[id] || addrForm(o.addr || {});
       A.field = {gid: id, k, v: k === 'phone' ? phoneShow(phoneFix(E.phone) || E.phone) : String(E[k] || '')}; render(); addrFocus(); break; }
     case 'ad-fok': addrFieldCommit(); break;
     case 'pt-diag': S.ptDiag = 'Sorgulanıyor…'; renderSheet(false); try { S.ptDiag = JSON.stringify(await api('/api/paytr/rawdiag', {}), null, 1).slice(0, 8000); } catch (err) { S.ptDiag = errText(err); } renderSheet(false); break;
@@ -6176,7 +6219,7 @@ document.addEventListener('click', async e => {
       catch(err) { toast(errText(err), true); }
       A.trk = null; render(); break; }
     case 'sr-xls': await run(async () => { const r = await api('/api/surat/export', {all: id === 'all'}); if (!r.ships.length) { toast(id === 'all' ? 'Son 7 günde Sürat gönderisi yok.' : 'Yüklenmeyi bekleyen gönderi yok. Önceden indirilenler için "Son 7 gün".'); return; } { const cod = r.ships.filter(x => x.acct === 'cod'), on = r.ships.filter(x => x.acct !== 'cod'); if (on.length) suratXls(on, cod.length ? 'online' : ''); if (cod.length) { suratXls(cod, 'kapida-odeme'); toast(`${fmtN(cod.length)} kapıda ödemeli gönderi ayrı dosyada (kapida-odeme): onu Sürat eKargo'da kapıda ödeme carinle yükle.`); } } const m = await api('/api/surat/exported', {refs: r.ships.map(x => x.ref)}); const A = aS(); for (const sh of (A.data && A.data.ships) || []) if (r.ships.some(x => x.ref === sh.ref) && !sh.exported_at) sh.exported_at = m.at; render(); toast(`${fmtN(r.ships.length)} gönderi Excel'e yazıldı. Sürat eKargo → Gönderi Girişi Excel'den yükle.`); }); break;
-    case 'sr-unship': { const A = aS(), o = A.data.orders.find(x => x.gid === id); if (!(await confirmBox(`${esc(o ? o.name : '')} siparişi "Sürat bekleyen"e geri alınsın mı? Basılan etiket kullanılmamalı; yeniden barkod oluşturabilirsin.`, 'Geri al'))) break;
+    case 'sr-unship': { const A = aS(), o = adFind(A, id); if (!(await confirmBox(`${esc(o ? o.name : '')} siparişi "Sürat bekleyen"e geri alınsın mı? Basılan etiket kullanılmamalı; yeniden barkod oluşturabilirsin.`, 'Geri al'))) break;
       await run(async () => { const r = await api('/api/surat/unship', {gid: id}); A.data.ships = (A.data.ships || []).filter(x => x.gid !== id); render(); const left = (r.sent || 0) - (r.cancelled || 0); toast(!r.sent ? 'Sipariş bekleyene alındı.' : !left ? 'Sipariş bekleyene alındı, Sürat\'taki kaydı da silindi.' : 'Sipariş bekleyene alındı ama Sürat\'taki kayıt silinemedi' + ((r.warn || [])[0] ? ' (' + r.warn[0] + ')' : '') + '. Eski etiketi kullanma; yeniden Kayıtlı\'ya alınca yeni numara ve yeni etiket oluşur. Hiç göndermeyeceksen eKargo\'dan iptal et.', left > 0); }); break; }
     case 'no-open': aS().no = {f: {firstName:'', lastName:'', phone:'', email:'', province:'', city:'', address1:'', address2:'', zip:''}, items: [], q: '', res: [], paid: true, ship: '', note: '', rcpt: false}; render(); setTimeout(() => { const i = $('#no-firstName'); if (i) i.focus(); }, 30); break;
     case 'no-close': aS().no = null; render(); break;
@@ -6252,7 +6295,7 @@ document.addEventListener('click', async e => {
     case 'sr-conn': if (!isAdmin()) { toast('Bağlantı ayarlarını yönetici yapar.', true); break; } aS().sr = null; S.imp = null; openSheet('import'); break;
     case 'sr-disconnect': if (!(await confirmBox('Sürat Kargo bağlantısı kaldırılsın mı? Oluşturulan barkodlar silinmez.', 'Kaldır', true))) break; await run(async () => { await api('/api/surat/disconnect', {}); S.surat = null; renderSheet(false); toast('Sürat Kargo bağlantısı kaldırıldı.'); }); break;
     case 'sr-print': { const sh = (aS().data.ships || []).find(x => x.ref === id); if (sh) suratPrint([sh]); break; }
-    case 'sr-ship': { const A = aS(), o = A.data.orders.find(x => x.gid === id); if (!o) break;
+    case 'sr-ship': { const A = aS(), o = adFind(A, id); if (!o) break;
       const adet = parseInt(($('#sr-adet') || {}).value, 10) || 1, desi = String(($('#sr-d') || {}).value || '').replace(',', '.');
       A.busy['sr' + id] = 1; render();
       const codTip = Number(($('#sr-ct') || {}).value || 0), cod = String(($('#sr-cod') || {}).value || '');
@@ -6261,13 +6304,13 @@ document.addEventListener('click', async e => {
       catch(err) { (A.srErr = A.srErr || {})[id] = errText(err); toast(errText(err), true); delete A.busy['sr' + id]; render(); }
       break; }
     case 'ad-fcancel': aS().field = null; render(); break;
-    case 'ad-pick': { const A = aS(), F = A.field; if (!F) break; const o = A.data.orders.find(x => x.gid === F.gid); const sug = addrSuggest(F.k, F.v, A.edit[F.gid] || addrForm((o && o.addr) || {})); const x = sug && sug[Number(b.dataset.i)]; if (x) addrFieldCommit(x.v); break; }
-    case 'ad-fix': { const A = aS(), o = A.data && A.data.orders.find(x => x.gid === id); if (!o) break; const base = A.edit[id] || addrForm(o.addr || {}), fx = addrFix(base); if (JSON.stringify(fx) === JSON.stringify(addrForm(o.addr || {}))) { toast('Otomatik düzeltilecek bir şey bulunamadı; alanları tek tek düzenleyebilirsin.'); break; } A.edit[id] = fx; A.field = null; render(); toast('Önerilen düzeltmeler uygulandı (mavi satırlar); kontrol edip kaydet.'); break; }
-    case 'ad-sug': { const A = aS(), o = A.data && A.data.orders.find(x => x.gid === id); if (!o) break;
+    case 'ad-pick': { const A = aS(), F = A.field; if (!F) break; const o = adFind(A, F.gid); const sug = addrSuggest(F.k, F.v, A.edit[F.gid] || addrForm((o && o.addr) || {})); const x = sug && sug[Number(b.dataset.i)]; if (x) addrFieldCommit(x.v); break; }
+    case 'ad-fix': { const A = aS(), o = adFind(A, id); if (!o) break; const base = A.edit[id] || addrForm(o.addr || {}), fx = addrFix(base); if (JSON.stringify(fx) === JSON.stringify(addrForm(o.addr || {}))) { toast('Otomatik düzeltilecek bir şey bulunamadı; alanları tek tek düzenleyebilirsin.'); break; } A.edit[id] = fx; A.field = null; render(); toast('Önerilen düzeltmeler uygulandı (mavi satırlar); kontrol edip kaydet.'); break; }
+    case 'ad-sug': { const A = aS(), o = adFind(A, id); if (!o) break;
       A.edit[id] = {...(A.edit[id] || addrForm(o.addr || {})), province: b.dataset.p, city: b.dataset.c}; toast('İl/ilçe forma yazıldı. Kontrol edip "Kaydet"e bas.'); render(); break; }
-    case 'ad-sugall': { const A = aS(); if (!A.data) break;
-      const L = adOrd(A).filter(o => adTab(A, o) === 'bad').map(o => ({o, s: addrSug(A, o)})).filter(x => x.s && x.s.city && !x.s.conflict); if (!L.length) break;
-      if (!(await confirmBox(`${fmtN(L.length)} siparişin il/ilçesi ${'değiştirilip kaydedilsin mi'}?<br><br><span class="small">${L.map(x => `${esc(x.o.name)}: <b>${esc(x.s.city)} / ${esc(x.s.province)}</b> <span class="muted">(${x.s.src === 'adres' ? 'adresten' : x.s.src === 'arastirma' ? 'araştırma: ' + esc(x.s.why) : 'haritadan'})</span>`).join('<br>')}</span><br><br><span class="small muted">Shopify siparişlerinde adres güncellenir, Kristal Bardak'ta sadece Backstage'de.</span>`, 'Uygula ve kaydet'))) break;
+    case 'ad-sugall': { const A = aS(), BSM = adBrand() === 'bs'; if (!A.data && !BSM) break;
+      const L = (BSM ? bsBadList() : adOrd(A).filter(o => adTab(A, o) === 'bad')).map(o => ({o, s: addrSug(A, o)})).filter(x => x.s && x.s.city && !x.s.conflict); if (!L.length) break;
+      if (!(await confirmBox(`${fmtN(L.length)} siparişin il/ilçesi ${'değiştirilip kaydedilsin mi'}?<br><br><span class="small">${L.map(x => `${esc(x.o.name)}: <b>${esc(x.s.city)} / ${esc(x.s.province)}</b> <span class="muted">(${x.s.src === 'adres' ? 'adresten' : x.s.src === 'arastirma' ? 'araştırma: ' + esc(x.s.why) : 'haritadan'})</span>`).join('<br>')}</span><br><br><span class="small muted">${BSM ? "Adresler WordPress'te (Beş Site paneli) güncellenir." : "Shopify siparişlerinde adres güncellenir, Kristal Bardak'ta sadece Backstage'de."}</span>`, 'Uygula ve kaydet'))) break;
       let k = 0; const errs = [];
       try { for (const {o, s} of L) { progShow('Adresler kaydediliyor', k, L.length, o.name); A.busy[o.gid] = 1;
           const e = {...(A.edit[o.gid] || addrForm(o.addr || {})), province: s.province, city: s.city};
@@ -6275,13 +6318,13 @@ document.addEventListener('click', async e => {
           delete A.busy[o.gid]; k++; } } finally { progHide(); }
       A.at = Date.now(); render();
       toast(errs.length ? `${fmtN(L.length - errs.length)} sipariş kaydedildi, ${fmtN(errs.length)} tanesi kaydedilemedi: ${errs.slice(0, 2).join(' · ')}` : `${fmtN(L.length)} siparişin il/ilçesi kaydedildi.`, !!errs.length); break; }
-    case 'ad-save': { const A = aS(), e = A.edit[id], o = A.data && A.data.orders.find(x => x.gid === id); if (!e || !o) break;
+    case 'ad-save': { const A = aS(), e = A.edit[id], o = adFind(A, id); if (!e || !o) break;
       const left = addrIssues(e, o).filter(i => i[0] === 'bad');
-      if (!(await confirmBox(`${esc(o.name)} siparişinin teslimat adresi ${o.kb ? 'değiştirilsin mi (sadece Backstage)' : "Shopify'da değiştirilsin mi"}?<br><br><span class="small">${esc(`${e.firstName} ${e.lastName}`)} · ${esc(phoneShow(phoneFix(e.phone) || e.phone))}<br>${esc([e.address1, e.address2, e.city + ' / ' + e.province, e.zip].filter(Boolean).join(' · '))}</span>${left.length ? `<br><br><span class="small" style="color:var(--bad)">Hâlâ: ${esc(left.map(i => i[1]).join(', '))}</span>` : ''}`, 'Kaydet'))) break;
+      if (!(await confirmBox(`${esc(String(o.gid).startsWith('bs:') ? '5 Site #' + o.id : o.name)} siparişinin teslimat adresi ${String(o.gid).startsWith('bs:') ? "WordPress'te (Beş Site paneli) değiştirilsin mi" : o.kb ? 'değiştirilsin mi (sadece Backstage)' : "Shopify'da değiştirilsin mi"}?<br><br><span class="small">${esc(`${e.firstName} ${e.lastName}`)} · ${esc(phoneShow(phoneFix(e.phone) || e.phone))}<br>${esc([e.address1, e.address2, e.city + ' / ' + e.province, e.zip].filter(Boolean).join(' · '))}</span>${left.length ? `<br><br><span class="small" style="color:var(--bad)">Hâlâ: ${esc(left.map(i => i[1]).join(', '))}</span>` : ''}`, 'Kaydet'))) break;
       A.busy[id] = 1; render();
       try { if (await addrSave(id, e, o.addr)) { delete A.edit[id]; A.at = Date.now(); } } catch(err) { toast(errText(err), true); }
       delete A.busy[id]; render(); break; }
-    case 'ad-undo': { const A = aS(), l = (A.data && A.data.log || []).find(x => String(x.id) === id); if (!l) break; let b = null; try { b = JSON.parse(l.before); } catch(err) {} if (!b) break;
+    case 'ad-undo': { const A = aS(), l = ((adBrand() === 'bs' ? S.bsa && S.bsa.log : A.data && A.data.log) || []).find(x => String(x.id) === id); if (!l) break; let b = null; try { b = JSON.parse(l.before); } catch(err) {} if (!b) break;
       if (!(await confirmBox(`${esc(l.order_no)} siparişinin adresi eski haline döndürülsün mü?<br><br><span class="small">${addrLine(b)}</span>`, 'Geri al'))) break;
       await run(async () => { let cur = null; try { cur = JSON.parse(l.after); } catch(err) {} await addrSave(l.gid, addrForm(b), cur); A.at = 0; await loadAddr(true); }); break; }
     case 'q-sync': await run(async () => { await api('/api/qna/sync', {}); await refresh(true); qS().at = 0; await loadQna(true); toast('Sorular yenilendi.'); }); break;

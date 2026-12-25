@@ -504,6 +504,7 @@ async function SELF_BS_LIST(env) { // WooCommerce'ten bütün Beş Site sipariş
 function bsRow(o) { const M = (k) => { const m = (o.meta_data || []).find(x => x.key === k); return m ? m.value : ''; }, a = o.shipping && o.shipping.address_1 ? o.shipping : o.billing;
   return { id: o.id, site: M('_bs_site') || o.created_via || '', at: o.date_created, status: o.status, name: [a.first_name, a.last_name].filter(Boolean).join(' '), phone: a.phone || (o.billing || {}).phone || '', il: /^TR\d\d$/.test(a.state || '') ? Number(a.state.slice(2)) : 0, ilce: a.city || '', addr: [a.address_1, a.address_2].filter(Boolean).join(' '), mah: M('_bs_mahalle'),
     items: (o.line_items || []).map(i => ({ n: i.name, sku: i.sku, q: i.quantity })), total: Number(o.total) || 0, odeme: M('_bs_odeme') || (o.payment_method === 'cod' ? 'nakit' : o.payment_method), uyari: M('_bs_uyari'), note: o.customer_note || '',
+    a: { firstName: a.first_name || '', lastName: a.last_name || '', phone: a.phone || (o.billing || {}).phone || '', province: /^TR\d\d$/.test(a.state || '') ? BS_IL[Number(a.state.slice(2)) - 1] || '' : '', city: a.city || '', address1: a.address_1 || '', address2: a.address_2 || '', zip: '', company: '', countryCode: 'TR', provinceCode: a.state || '' },
     k: { kod: M('_bs_kargo_kod'), takip: M('_bs_kargo_takip'), durum: M('_bs_kargo_durum'), yer: M('_bs_kargo_yer'), tur: M('_bs_kargo_tur'), tutar: Number(M('_bs_kargo_tutar')) || 0, iade: M('_bs_kargo_iade'), neden: M('_bs_kargo_neden'), bakildi: Number(M('_bs_kargo_bakildi')) || 0 } }; }
 /* Beş Site kârı: Shopify'ın anlaşmalı Sürat + kapıda ödeme modeliyle (ürün maliyeti eşlenen Backstage ürününden; Sürat gerçek ücreti takip no ile, yoksa tarife + posta vergisi + kapıda ödeme bedeli; teslim edilemeyen / iade: satış 0, gidiş + iade fark faturası zarar). Reklam: ad_spend channel='bessite'. */
 const bsB = () => ({ orders: 0, revenue: 0, sale: 0, product: 0, pack: 0, comm: 0, cargo: 0, ret: 0, ads: 0, profit: 0, cancelled: 0, delivered: 0, in_transit: 0, pending: 0, returning: 0, returned: 0, real: 0, nocost: 0 });
@@ -4200,7 +4201,10 @@ async function api(req, env, path, ctx) {
     const now = Date.now(); if (!BS_CACHE.list || body.force || now - BS_CACHE.at > 45000) { const e = await SELF_BS_LIST(env); if (e) return bad(e, 502); }
     await env.DB.prepare('CREATE TABLE IF NOT EXISTS bs_printed(id INTEGER PRIMARY KEY, at TEXT)').run(); const pr = (await env.DB.prepare('SELECT id FROM bs_printed').all()).results.map(r => r.id);
     const lb = (await env.DB.prepare('SELECT id FROM bs_ship').all()).results.map(r => r.id); let rt = []; try { rt = (await env.DB.prepare('SELECT id FROM bs_ret').all()).results.map(r => r.id); } catch (e) {}
-    return json({ ok: true, at: BS_CACHE.at, orders: BS_CACHE.list, labels: lb, rets: rt, printed: pr, map: await bsMap(env) }); }
+    const ok = (await env.DB.prepare("SELECT gid FROM addr_ok WHERE gid LIKE 'bs:%'").all()).results.map(r => r.gid);
+    const log = (await env.DB.prepare("SELECT id, gid, order_no, before, after, at FROM sh_addr_log WHERE gid LIKE 'bs:%' ORDER BY id DESC LIMIT 30").all()).results;
+    const fixed = (await env.DB.prepare("SELECT DISTINCT gid FROM sh_addr_log WHERE gid LIKE 'bs:%'").all()).results.map(r => r.gid);
+    return json({ ok: true, at: BS_CACHE.at, orders: BS_CACHE.list, labels: lb, rets: rt, printed: pr, map: await bsMap(env), addrOk: ok, log, fixed }); }
   if (path === '/api/bs/printed') { // etiketi yazdırılan Beş Site siparişleri → "Yazdırıldı" aşaması
     const ids = (Array.isArray(body.ids) ? body.ids : []).map(Number).filter(x => x > 0).slice(0, 200); if (!ids.length) return json({ ok: true });
     await env.DB.prepare('CREATE TABLE IF NOT EXISTS bs_printed(id INTEGER PRIMARY KEY, at TEXT)').run(); const at = iso();
@@ -5196,7 +5200,7 @@ ${catalog}` });
     return json({ ok: true, transit: items.filter(x => !x.deliv && !isRet(x)), delivered: items.filter(x => x.deliv && !isRet(x)) });
   }
   if (path === '/api/shaddr/addrok') { // "Adres doğru, bekleyene al": sarı adres uyarısı bu sipariş için yok sayılır
-    const gid = String(body.gid || ''); if (!shOrKbGid(gid)) return bad('Sipariş bulunamadı.');
+    const gid = String(body.gid || ''); if (!shOrKbGid(gid) && !/^bs:\d+$/.test(gid)) return bad('Sipariş bulunamadı.');
     if (body.on === false) await env.DB.prepare('DELETE FROM addr_ok WHERE gid=?1').bind(gid).run();
     else await env.DB.prepare('INSERT INTO addr_ok(gid, at) VALUES(?1,?2) ON CONFLICT(gid) DO NOTHING').bind(gid, iso()).run();
     return json({ ok: true });
@@ -5929,6 +5933,23 @@ ${catalog}` });
     let trk = null; if (res.barcode) { try { trk = await srTrackOne(env, { ref, gid, order_no: o.name, tracking: res.barcode, track_msg: 'Sürat barkodu', fulfilled_at: null }, cr, c); } catch (e) { trk = { err: String(e.message || e) }; } }
     return json({ ok: true, ship: { ref, gid, order_no: o.name, adet, desi, addr, lines: L, msg: res.msg, at: iso(), mode: apiMode ? 'api' : 'excel', tracking: res.barcode || null, renum: ref !== ref0 ? ref0 : null, fulfilled_at: trk && trk.fulfilled ? iso() : null, fulfill_err: trk && trk.err || null, total: Number(((o.totalPriceSet || {}).shopMoney || {}).amount) || 0 } });
   }
+  if (path === '/api/shaddr/save' && /^bs:\d+$/.test(String(body.gid || ''))) { // Beş Site: düzeltilen adres WordPress siparişine yazılır (Sürat kaydı yoksa)
+    const id = Number(String(body.gid).slice(3)), a = body.addr || {}, t = (v, n) => String(v == null ? '' : v).replace(/\s+/g, ' ').trim().slice(0, n);
+    const w = await wcApi(env, '/orders/' + id); if (!w.ok || !w.data) return bad('Beş Site siparişi okunamadı.', 502);
+    const o = w.data; if (!['processing', 'on-hold'].includes(o.status)) return bad('Bu sipariş kargoya verilmiş ya da kapanmış; adres değiştirilemez.');
+    if (((o.meta_data || []).find(x => x.key === '_bs_kargo_kod') || {}).value) return bad('Bu siparişin Sürat kaydı var; adres değiştirilemez. Gerekirse iptal edip yeniden oluştur.');
+    const plate = intOr(body.plate, 0), ph = String(a.phone || '').replace(/\D/g, '').slice(-10);
+    const ad = { first_name: t(a.firstName, 60), last_name: t(a.lastName, 60), address_1: t(a.address1, 250), address_2: t(a.address2, 250), city: t(a.city, 60), state: 'TR' + String(plate).padStart(2, '0'), country: 'TR' };
+    if (!ad.first_name && !ad.last_name) return bad('Ad soyad boş olamaz.'); if (!ad.address_1) return bad('Adres boş olamaz.'); if (!ad.city) return bad('İlçe boş olamaz.');
+    if (!(plate >= 1 && plate <= 81)) return bad('İl tanınmadı; listeden il seç.'); if (ph && !/^5\d{9}$/.test(ph)) return bad('Telefon geçersiz.'); if (ph) ad.phone = '0' + ph;
+    const before = bsRow(o).a, r = await wcApi(env, '/orders/' + id, { method: 'PUT', body: { billing: { ...ad }, shipping: { ...ad } } });
+    if (!r.ok || !r.data) return bad('WordPress adresi güncelleyemedi: ' + ((r.data && r.data.message) || r.status), 502);
+    const row = bsRow(r.data);
+    try { await wcApi(env, '/orders/' + id + '/notes', { method: 'POST', body: { note: 'Adres Lilya Backstage\'de düzeltildi' + (env.USER ? ' (' + env.USER + ')' : '') + ': ' + [row.addr, row.ilce + ' / ' + row.a.province].join(' · ') } }); } catch (e) {}
+    await env.DB.batch([env.DB.prepare('INSERT INTO sh_addr_log(gid, order_no, before, after, at) VALUES(?1,?2,?3,?4,?5)').bind(body.gid, '5 Site #' + id, JSON.stringify(before), JSON.stringify(row.a), iso()),
+      env.DB.prepare('DELETE FROM sh_addr_log WHERE id NOT IN (SELECT id FROM sh_addr_log ORDER BY id DESC LIMIT 300)')]);
+    if (BS_CACHE.list) { const i = BS_CACHE.list.findIndex(x => x.id === id); if (i >= 0) BS_CACHE.list[i] = row; }
+    return json({ ok: true, addr: row.a, row }); }
   if (path === '/api/shaddr/save' && kpIdOf(body.gid)) { // Kristal Bardak: düzeltilen adres Kristal Bardak siparişine yazılır
     const id = kpIdOf(body.gid), a = body.addr || {}, t = (v, n) => String(v == null ? '' : v).replace(/\s+/g, ' ').trim().slice(0, n);
     const name = t(`${a.firstName || ''} ${a.lastName || ''}`, 80), ph = String(a.phone || '').replace(/\D/g, '').slice(-10), il = t(body.provinceName || a.province || '', 40), ilce = t(a.city, 60), adres = t([a.address1, a.address2].filter(Boolean).join(' '), 300);
